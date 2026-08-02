@@ -1,0 +1,27 @@
+{
+  "name": "siri-command",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI-powered cross-platform desktop automation via Siri",
+  "scripts": {
+    "dev": "pnpm --parallel -r run dev",
+    "dev:server": "pnpm --filter @siri-command/server run dev",
+    "dev:dashboard": "pnpm --filter @siri-command/dashboard run dev",
+    "build": "pnpm -r run build",
+    "build:server": "pnpm --filter @siri-command/server run build",
+    "build:dashboard": "pnpm --filter @siri-command/dashboard run build",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r run test",
+    "test:integration": "pnpm --filter @siri-command/server run test:integration",
+    "test:e2e": "pnpm --filter @siri-command/server run test:e2e",
+    "clean": "pnpm -r run clean && rm -rf node_modules"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "packageManager": "pnpm@9.15.0"
+}
