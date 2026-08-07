@@ -1,3 +1,5 @@
+/* eslint-env node */
+/* global console */
 import { chromium } from 'playwright';
 (async () => {
   const browser = await chromium.launch();

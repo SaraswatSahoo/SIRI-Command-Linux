@@ -195,6 +195,13 @@ async function loadPlugins(manager: PluginManager, os: string): Promise<void> {
     log.warn({ error: e }, 'Failed to load file-manager plugin');
   }
 
+  try {
+    const { HomeAssistantPlugin } = await import('./plugins/home-assistant/index.js');
+    await manager.register(new HomeAssistantPlugin());
+  } catch (e) {
+    log.warn({ error: e }, 'Failed to load home-assistant plugin');
+  }
+
   // OS-specific plugins
   if (os === 'linux') {
     try {

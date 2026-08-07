@@ -21,7 +21,9 @@ export class WindowsPlugin implements IPlugin {
     { name: 'win_shutdown', description: 'Shutdown' },
     { name: 'win_restart', description: 'Restart' },
     { name: 'win_sleep', description: 'Sleep' },
-    { name: 'win_brightness_set', description: 'Brightness' }
+    { name: 'win_brightness_set', description: 'Brightness' },
+    { name: 'win_get_battery', description: 'Get battery status' },
+    { name: 'win_minimize_all', description: 'Minimize all windows' }
   ];
 
   private ps!: PowerShellExecutor;
@@ -47,6 +49,11 @@ export class WindowsPlugin implements IPlugin {
         case 'win_shutdown': await this.system.shutdown(); break;
         case 'win_restart': await this.system.restart(); break;
         case 'win_sleep': await this.system.sleep(); break;
+        case 'win_get_battery': {
+          const battery = await this.system.getBatteryStatus();
+          return { success: true, data: battery };
+        }
+        case 'win_minimize_all': await this.system.minimizeAllWindows(); break;
         case 'win_brightness_set': await this.display.setBrightness(params.level as number); break;
         default: return { success: false, error: 'Unknown action' };
       }

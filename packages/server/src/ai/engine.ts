@@ -359,6 +359,111 @@ export class AIEngine {
       };
     }
 
+    // 9. Battery Status
+    if (lower.includes('battery')) {
+      const plugin = os === 'windows' ? 'windows' : 'linux';
+      const action = os === 'windows' ? 'win_get_battery' : 'linux_get_battery';
+      return {
+        intent: action,
+        category: 'system',
+        confidence: 0.9,
+        targetOS: os as any,
+        parameters: {},
+        steps: [
+          {
+            plugin,
+            action,
+            params: {},
+            description: 'Check battery status',
+            order: 1,
+          },
+        ],
+        voiceResponse: 'Checking battery status',
+        isMultiStep: false,
+        requiresConfirmation: false,
+      };
+    }
+
+    // 10. Brightness Control
+    if (lower.includes('brightness')) {
+      const plugin = os === 'windows' ? 'windows' : 'linux';
+      const action = os === 'windows' ? 'win_brightness_set' : 'linux_brightness_set';
+      let level = 50; // default middle
+      
+      if (lower.includes('max') || lower.includes('100')) level = 100;
+      else if (lower.includes('min') || lower.includes('zero') || lower.includes('0')) level = 0;
+      
+      return {
+        intent: action,
+        category: 'system',
+        confidence: 0.9,
+        targetOS: os as any,
+        parameters: { level },
+        steps: [
+          {
+            plugin,
+            action,
+            params: { level },
+            description: `Set brightness to ${level}%`,
+            order: 1,
+          },
+        ],
+        voiceResponse: `Setting brightness to ${level}%`,
+        isMultiStep: false,
+        requiresConfirmation: false,
+      };
+    }
+
+    // 11. Home Assistant Toggle Light
+    if (lower.includes('turn on light') || lower.includes('turn off light') || lower.includes('toggle light') || lower.includes('lights')) {
+      // In a real fallback, we might not know the entity ID, so this is just an example fallback
+      const state = lower.includes('on') ? 'on' : 'off';
+      return {
+        intent: 'hass_set_light',
+        category: 'home-assistant',
+        confidence: 0.8,
+        targetOS: 'auto',
+        parameters: { entity_id: 'light.main', state },
+        steps: [
+          {
+            plugin: 'home-assistant-plugin',
+            action: 'hass_set_light',
+            params: { entity_id: 'light.main', state },
+            description: `Turn ${state} main light`,
+            order: 1,
+          },
+        ],
+        voiceResponse: `Turning ${state} the lights`,
+        isMultiStep: false,
+        requiresConfirmation: false,
+      };
+    }
+
+    // 12. Minimize All Windows
+    if (lower.includes('minimize all') || lower.includes('show desktop')) {
+      if (os === 'windows') {
+        return {
+          intent: 'win_minimize_all',
+          category: 'system',
+          confidence: 0.95,
+          targetOS: 'windows',
+          parameters: {},
+          steps: [
+            {
+              plugin: 'windows',
+              action: 'win_minimize_all',
+              params: {},
+              description: 'Minimize all windows',
+              order: 1,
+            }
+          ],
+          voiceResponse: 'Minimizing all windows',
+          isMultiStep: false,
+          requiresConfirmation: false,
+        };
+      }
+    }
+
     return null;
   }
 

@@ -43,6 +43,7 @@ export class LinuxPlugin implements IPlugin {
     { name: 'linux_shutdown', description: 'Shutdown' },
     { name: 'linux_restart', description: 'Restart' },
     { name: 'linux_logout', description: 'Log out' },
+    { name: 'linux_get_battery', description: 'Get battery status' },
     { name: 'linux_wifi_status', description: 'WiFi status' },
     { name: 'linux_wifi_connect', description: 'Connect to WiFi' },
     { name: 'linux_wifi_disconnect', description: 'Disconnect WiFi' },
@@ -107,6 +108,10 @@ export class LinuxPlugin implements IPlugin {
         case 'linux_shutdown': await this.power.shutdown(); break;
         case 'linux_restart': await this.power.restart(); break;
         case 'linux_logout': await this.power.logout(); break;
+        case 'linux_get_battery': {
+          const battery = await this.power.getBatteryStatus();
+          return { success: true, data: battery };
+        }
         
         case 'linux_wifi_status': return { success: true, data: await this.network.status() };
         case 'linux_wifi_connect': await this.network.connectWifi(params.ssid as string, params.password as string); break;
