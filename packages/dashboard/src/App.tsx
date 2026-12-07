@@ -1,33 +1,53 @@
-import React from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
-import Layout from './components/layout/Layout';
-import DashboardPage from './pages/DashboardPage';
-import CommandCenterPage from './pages/CommandCenterPage';
-import HistoryPage from './pages/HistoryPage';
-import DevicesPage from './pages/DevicesPage';
-import PluginsPage from './pages/PluginsPage';
-import WorkflowsPage from './pages/WorkflowsPage';
-import MonitoringPage from './pages/MonitoringPage';
+import { useEffect, useState } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { getApiKey } from './lib/api';
+import { resetSocket } from './lib/live';
+import Layout from './components/Layout';
+import KeyGate from './components/KeyGate';
+import ChatPage from './pages/ChatPage';
+import OverviewPage from './pages/OverviewPage';
+import MemoryPage from './pages/MemoryPage';
+import RoutinesPage from './pages/RoutinesPage';
+import ActivityPage from './pages/ActivityPage';
+import AbilitiesPage from './pages/AbilitiesPage';
 import SettingsPage from './pages/SettingsPage';
-import LogViewerPage from './pages/LogViewerPage';
 
-function App() {
+export default function App() {
+  const [hasKey, setHasKey] = useState(() => Boolean(getApiKey()));
+  const [rejected, setRejected] = useState(false);
+  const qc = useQueryClient();
+
+  useEffect(() => {
+    const onChange = () => {
+      resetSocket();
+      setHasKey(Boolean(getApiKey()));
+      setRejected(false);
+      void qc.invalidateQueries();
+    };
+    const onUnauthorized = () => setRejected(true);
+    window.addEventListener('jarvis:key-changed', onChange);
+    window.addEventListener('jarvis:unauthorized', onUnauthorized);
+    return () => {
+      window.removeEventListener('jarvis:key-changed', onChange);
+      window.removeEventListener('jarvis:unauthorized', onUnauthorized);
+    };
+  }, [qc]);
+
+  if (!hasKey || rejected) return <KeyGate rejected={rejected} />;
+
   return (
     <Routes>
-      <Route path="/" element={<Layout />}>
-        <Route index element={<Navigate to="/dashboard" replace />} />
-        <Route path="dashboard" element={<DashboardPage />} />
-        <Route path="command-center" element={<CommandCenterPage />} />
-        <Route path="history" element={<HistoryPage />} />
-        <Route path="devices" element={<DevicesPage />} />
-        <Route path="plugins" element={<PluginsPage />} />
-        <Route path="workflows" element={<WorkflowsPage />} />
-        <Route path="monitoring" element={<MonitoringPage />} />
+      <Route element={<Layout />}>
+        <Route index element={<ChatPage />} />
+        <Route path="overview" element={<OverviewPage />} />
+        <Route path="memory" element={<MemoryPage />} />
+        <Route path="routines" element={<RoutinesPage />} />
+        <Route path="activity" element={<ActivityPage />} />
+        <Route path="abilities" element={<AbilitiesPage />} />
         <Route path="settings" element={<SettingsPage />} />
-        <Route path="logs" element={<LogViewerPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
   );
 }
-
-export default App;

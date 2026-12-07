@@ -47,3 +47,8 @@ Thumbs.db
 # Tooling cache
 .turbo/
 .eslintcache
+
+# Voice client (Python venv and downloaded models)
+packages/voice/.venv/
+packages/voice/models/
+__pycache__/

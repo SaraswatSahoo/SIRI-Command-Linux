@@ -1,35 +1,26 @@
 {
-  "name": "siri-command",
-  "version": "1.0.0",
+  "name": "jarvis",
+  "version": "2.0.0",
   "private": true,
-  "description": "AI-powered cross-platform desktop automation via Siri",
+  "description": "JARVIS: a Claude-powered voice assistant for Arch Linux (Hyprland), controllable from Siri, voice, and a web dashboard",
   "scripts": {
     "dev": "pnpm --parallel -r run dev",
     "dev:server": "pnpm --filter @siri-command/server run dev",
     "dev:dashboard": "pnpm --filter @siri-command/dashboard run dev",
-    "build": "pnpm -r run build",
-    "build:server": "pnpm --filter @siri-command/server run build",
-    "build:dashboard": "pnpm --filter @siri-command/dashboard run build",
-    "lint": "eslint .",
+    "build": "pnpm --filter @siri-command/shared run build && pnpm --filter @siri-command/server run build && pnpm --filter @siri-command/dashboard run build",
+    "start": "node packages/server/dist/index.js",
+    "typecheck": "pnpm --filter @siri-command/shared run build && pnpm -r run typecheck",
+    "test": "pnpm --filter @siri-command/shared run build && pnpm --filter @siri-command/server run test",
+    "setup": "bash scripts/setup.sh",
     "format": "prettier --write .",
-    "format:check": "prettier --check .",
-    "typecheck": "pnpm -r run typecheck",
-    "test": "pnpm -r run test",
-    "test:integration": "pnpm --filter @siri-command/server run test:integration",
-    "test:e2e": "pnpm --filter @siri-command/server run test:e2e",
     "clean": "pnpm -r run clean && rm -rf node_modules"
   },
   "devDependencies": {
-    "@eslint/js": "^9.0.0",
-    "eslint": "^9.0.0",
-    "eslint-config-prettier": "^9.1.0",
-    "prettier": "^3.0.0",
-    "typescript": "^5.0.0",
-    "typescript-eslint": "^8.0.0"
+    "prettier": "^3.6.0",
+    "typescript": "^5.9.3"
   },
   "engines": {
-    "node": ">=22.0.0",
-    "pnpm": ">=9.0.0"
+    "node": ">=22.13.0"
   },
-  "packageManager": "pnpm@9.15.0"
+  "packageManager": "pnpm@9.15.9"
 }
