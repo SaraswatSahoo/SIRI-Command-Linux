@@ -9,6 +9,7 @@ import type { ToolRegistry } from '../tools/registry.js';
 import type { ToolImage } from '../tools/types.js';
 import type { RoutineStore } from '../services/routines.js';
 import type { Agent, AgentInput, AgentResult } from './agent.js';
+import { notifyStart } from './live.js';
 import type { Brain } from './brain.js';
 import { buildSystemPrompt } from './prompt.js';
 import { classifyConfirmation, spokenConfirmation, toSpeakable } from './text.js';
@@ -193,6 +194,8 @@ interface Turn {
   result: RunResult | null;
   /** Where actions go: the HTTP request currently waiting on this turn. */
   record: (a: ActionRecord) => void;
+  /** Live "tool starting" listener of the request currently waiting. */
+  onToolStart?: (tool: string) => void;
   /** Risky calls waiting to be batched into one question. */
   queued: RiskyCall[];
   batchTimer: NodeJS.Timeout | null;
@@ -303,6 +306,7 @@ export class ClaudeCodeAgent implements Brain {
       try {
         if (session.pending && session.turn) {
           session.turn.record = record;
+          session.turn.onToolStart = input.onToolStart;
           this.answerPending(session, input);
           return await this.waitForTurn(session, session.turn, record, actions, input);
         }
@@ -315,6 +319,7 @@ export class ClaudeCodeAgent implements Brain {
         }
         const prompt = await this.deps.tools.promptFor(session.id, input);
         const turn = this.startTurn(session, prompt, record);
+        turn.onToolStart = input.onToolStart;
         return await this.waitForTurn(session, turn, record, actions, input);
       } catch (err) {
         log.error({ err }, 'Claude Code turn failed');
@@ -351,6 +356,7 @@ export class ClaudeCodeAgent implements Brain {
   // ------------------------------------------------------------------------------
 
   private async run(turn: Turn, name: string, input: unknown): Promise<McpToolResult> {
+    notifyStart(turn.onToolStart, name);
     const res = await this.deps.tools.executeTool(turn.sessionId, name, input, (a) => turn.record(a));
     const text = res.text.length > MAX_TOOL_TEXT ? `${res.text.slice(0, MAX_TOOL_TEXT)}\n…(truncated)` : res.text || '(no output)';
     return { text, images: res.images, isError: !res.ok };

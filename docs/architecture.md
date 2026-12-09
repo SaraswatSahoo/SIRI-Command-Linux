@@ -74,3 +74,14 @@ These rules are covered by tests:
 5. Kokoro TTS (`bm_george`, int8) speaks the reply sentence by sentence through `pw-play`. While it speaks it keeps listening: saying "Hey Jarvis", or just starting to talk (about 0.3 s of speech clearly louder than its own echo, `BARGE_IN=true`), stops it and records what you're saying.
 6. A follow-up window opens without the wake word: 6 seconds, or 12 seconds after a question.
 7. Announcements from the server (reminders and alerts) arrive over Socket.IO and are spoken aloud.
+
+## Desktop buddy (`packages/widget/jarvis_widget.py`)
+
+A GTK4 layer-shell overlay, run with the system Python. It binds a Unix datagram socket at `$XDG_RUNTIME_DIR/jarvis/widget.sock`, and the voice client sends it fire-and-forget JSON (`WidgetLink`; nothing happens if the buddy isn't running):
+
+- `{"t":"state"}`: every HUD state change (idle, listening, thinking, speaking, muted).
+- `{"t":"lvl","src":"mic"|"tts","b":[9 bands]}`: equalizer levels. Mic levels come from each 80 ms chunk while listening. JARVIS's levels are computed per sentence when it is synthesized and replayed on a timeline that matches pw-play, so the bars follow the actual audio. Barge-in clears the timeline at once.
+- `{"t":"cmd","ev":"started"|"tool"|"action"|"completed"}`: forwarded from the server's Socket.IO events, so Siri and dashboard commands show up too. `command:tool` is emitted just before each tool runs (`onToolStart` in both brains).
+
+The robot is drawn on a 24×18 canvas and scaled up with nearest-neighbour filtering. The input region covers only the robot and its bubble, and keyboard mode is NONE, so it never takes focus.
+

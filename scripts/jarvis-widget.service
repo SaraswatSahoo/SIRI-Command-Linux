@@ -1,0 +1,14 @@
+[Unit]
+Description=JARVIS desktop buddy (pixel robot that shows what JARVIS is doing)
+After=graphical-session.target jarvis-voice.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+Environment=LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so
+ExecStart=/usr/bin/python3 /home/saraswat/SIRI-Command-Linux/packages/widget/jarvis_widget.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

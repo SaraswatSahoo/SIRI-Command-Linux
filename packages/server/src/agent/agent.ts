@@ -11,6 +11,7 @@ import { classifyConfirmation, spokenConfirmation, toSpeakable } from './text.js
 import { matchQuick } from './quick.js';
 import { createLogger } from '../logger.js';
 import type { Brain } from './brain.js';
+import { notifyStart } from './live.js';
 
 const log = createLogger('agent');
 
@@ -42,6 +43,8 @@ interface Session {
   container: { id: string; expiresAt: number } | null;
   lock: Promise<void>;
   recap: string[];
+  /** Live "tool starting" listener for the turn in progress. */
+  onToolStart?: (tool: string) => void;
 }
 
 export interface AgentInput {
@@ -51,6 +54,8 @@ export interface AgentInput {
   confirm?: boolean;
   /** Called as each tool finishes (for live progress in the dashboard). */
   onAction?: (action: ActionRecord) => void;
+  /** Called just before each tool runs. */
+  onToolStart?: (tool: string) => void;
 }
 
 export interface AgentResult {
@@ -141,6 +146,7 @@ export class Agent implements Brain {
     const session = this.session(input.sessionId);
     return this.exclusive(session, async () => {
       session.lastActive = Date.now();
+      session.onToolStart = input.onToolStart;
       const actions: ActionRecord[] = [];
       const record = (a: ActionRecord) => {
         actions.push(a);
@@ -479,6 +485,7 @@ export class Agent implements Brain {
 
   private async execute(session: Session, name: string, input: unknown, record: (a: ActionRecord) => void) {
     const ctx = this.contextFor(session, record);
+    notifyStart(session.onToolStart, name);
     const res = await this.deps.registry.execute(name, input, ctx);
     const action: ActionRecord = { tool: name, input: redactInput(input), ok: res.ok, summary: res.summary, durationMs: res.durationMs };
     record(action);

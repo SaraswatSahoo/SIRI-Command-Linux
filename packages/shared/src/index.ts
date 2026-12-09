@@ -151,6 +151,8 @@ export interface Announcement {
 export interface ServerToClientEvents {
   'command:started': (data: { id: string; sessionId: string; command: string; source: CommandSource }) => void;
   'command:action': (data: { id: string; action: ActionRecord }) => void;
+  /** A tool is about to run (for live "what is it doing" indicators). */
+  'command:tool': (data: { id: string; tool: string }) => void;
   'command:completed': (data: CommandResponse) => void;
   'assistant:announce': (data: Announcement) => void;
   'metrics:update': (data: SystemMetrics) => void;

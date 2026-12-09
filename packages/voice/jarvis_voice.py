@@ -18,6 +18,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -41,6 +42,7 @@ RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") 
 CONTROL_SOCKET = RUNTIME / "voice.sock"
 WAYBAR_FILE = RUNTIME / "waybar.json"
 SETTINGS_FILE = Path.home() / ".config" / "jarvis" / "voice.json"
+WIDGET_SOCKET = RUNTIME / "widget.sock"
 
 
 def load_settings() -> dict:
@@ -54,6 +56,102 @@ def save_settings(**changes: object) -> None:
     data = {**load_settings(), **changes}
     SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS_FILE.write_text(json.dumps(data, indent=2))
+
+
+# --------------------------------------------------------------------------- desktop buddy feed
+
+EQ_BANDS = 9
+
+
+def band_levels(samples: np.ndarray, rate: int) -> list[float]:
+    """Nine log-spaced loudness bands (0..1) for the desktop buddy's equalizer."""
+    x = samples.astype(np.float32)
+    if x.dtype != np.float32 or (len(x) and np.abs(x).max() > 2.0):
+        x = x / 32768.0
+    if len(x) < 64:
+        return [0.0] * EQ_BANDS
+    spec = np.abs(np.fft.rfft(x * np.hanning(len(x)))) / len(x)
+    freqs = np.fft.rfftfreq(len(x), 1 / rate)
+    edges = np.geomspace(90, min(7000, rate / 2 - 1), EQ_BANDS + 1)
+    out = []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        band = spec[(freqs >= lo) & (freqs < hi)]
+        energy = float(np.sqrt(np.mean(band**2))) if band.size else 0.0
+        db = 20 * np.log10(energy + 1e-9)
+        out.append(round(float(np.clip((db + 78) / 48, 0.0, 1.0)), 3))
+    return out
+
+
+class WidgetLink:
+    """Fire-and-forget JSON datagrams to the desktop buddy (packages/widget). Silent if it isn't running."""
+
+    def __init__(self, path: Path = WIDGET_SOCKET) -> None:
+        self.path = str(path)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+        self._timeline: list[tuple[float, list[float]]] = []
+        self._timeline_end = 0.0
+        self._paused_at = 0.0
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        threading.Thread(target=self._play_timeline, name="widget-levels", daemon=True).start()
+
+    def send(self, msg: dict) -> None:
+        try:
+            self.sock.sendto(json.dumps(msg, ensure_ascii=False).encode()[:8000], self.path)
+        except OSError:
+            pass
+
+    def mic(self, chunk: np.ndarray) -> None:
+        self.send({"t": "lvl", "src": "mic", "b": band_levels(chunk, RATE)})
+
+    def speech(self, samples: np.ndarray, rate: int, latency: float = 0.08) -> None:
+        """Queues JARVIS's audio as level frames timed to when pw-play will actually play them."""
+        frame = rate // 30
+        frames = [band_levels(samples[i : i + frame], rate) for i in range(0, len(samples) - frame + 1, frame)]
+        with self._lock:
+            start = max(time.monotonic() + latency, self._timeline_end)
+            self._timeline.extend((start + i / 30, f) for i, f in enumerate(frames))
+            self._timeline_end = start + len(frames) / 30
+        self._wake.set()
+
+    def pause_speech(self) -> None:
+        with self._lock:
+            self._paused_at = time.monotonic()
+        self.send({"t": "lvl", "src": "tts", "b": [0.0] * EQ_BANDS})
+
+    def resume_speech(self) -> None:
+        with self._lock:
+            if self._paused_at:
+                gap = time.monotonic() - self._paused_at
+                self._timeline = [(t + gap, f) for t, f in self._timeline]
+                self._timeline_end += gap
+            self._paused_at = 0.0
+        self._wake.set()
+
+    def stop_speech(self) -> None:
+        with self._lock:
+            self._paused_at = 0.0
+            self._timeline.clear()
+            self._timeline_end = 0.0
+        self.send({"t": "lvl", "src": "tts", "b": [0.0] * EQ_BANDS})
+
+    def _play_timeline(self) -> None:
+        while True:
+            self._wake.wait()
+            now = time.monotonic()
+            due = None
+            with self._lock:
+                while not self._paused_at and self._timeline and self._timeline[0][0] <= now:
+                    due = self._timeline.pop(0)[1]
+                if not self._timeline:
+                    self._wake.clear()
+            if due is not None:
+                self.send({"t": "lvl", "src": "tts", "b": due})
+            time.sleep(1 / 60)
+
+
+WIDGET = WidgetLink()
 
 
 class Hud:
@@ -87,6 +185,7 @@ class Hud:
         if state == self.state and heard is None and said is None:
             return
         self.state = state
+        WIDGET.send({"t": "state", "state": state, "heard": self.heard[:160], "said": self.said[:240]})
         tip = [f"JARVIS: {self.LABELS.get(state, state)}"]
         if self.heard:
             tip.append(f"You: {self.heard[:120]}")
@@ -144,6 +243,7 @@ class Config:
     end_silence: float
     barge_in: bool
     waybar_signal: int
+    pause_media: bool
 
     @staticmethod
     def load() -> "Config":
@@ -154,13 +254,14 @@ class Config:
             api_key=env.get("SIRI_API_KEY", ""),
             wake_threshold=float(env.get("WAKE_THRESHOLD", "0.5")),
             whisper_model=env.get("WHISPER_MODEL", "small.en"),
-            voice=env.get("TTS_VOICE", "bm_george"),
-            speed=float(env.get("TTS_SPEED", "1.05")),
+            voice=env.get("TTS_VOICE", "am_michael"),
+            speed=float(env.get("TTS_SPEED", "1.0")),
             followup_seconds=float(env.get("FOLLOWUP_SECONDS", "6")),
             listen_seconds=float(env.get("LISTEN_SECONDS", "7")),
             end_silence=float(env.get("END_SILENCE_SECONDS", "0.9")),
             barge_in=env.get("BARGE_IN", "true").strip().lower() not in ("false", "0", "no", "off"),
             waybar_signal=int(env.get("WAYBAR_SIGNAL", "8")),
+            pause_media=env.get("PAUSE_MEDIA", "true").strip().lower() not in ("false", "0", "no", "off"),
         )
 
 
@@ -271,7 +372,12 @@ class Speaker:
     def __init__(self, voice: str, speed: float) -> None:
         from kokoro_onnx import Kokoro
 
-        self.tts = Kokoro(str(MODELS / "kokoro-v1.0.int8.onnx"), str(MODELS / "voices-v1.0.bin"))
+        # The full-precision model sounds far more natural than the int8 one, at the same speed on a laptop CPU.
+        model = MODELS / "kokoro-v1.0.onnx"
+        if not model.exists():
+            model = MODELS / "kokoro-v1.0.int8.onnx"
+        log.info("Voice model: %s", model.name)
+        self.tts = Kokoro(str(model), str(MODELS / "voices-v1.0.bin"))
         voices = self.tts.get_voices()
         self.voice = voice if voice in voices else "bm_george"
         if voice not in voices:
@@ -304,15 +410,33 @@ class Speaker:
         if self._thread:
             self._thread.join()
 
+    def pause(self) -> None:
+        """Freezes playback instantly (the audio already sent waits in pw-play)."""
+        if self._proc and self._proc.poll() is None:
+            try:
+                os.kill(self._proc.pid, signal.SIGSTOP)
+                WIDGET.pause_speech()
+            except OSError:
+                pass
+
+    def resume(self) -> None:
+        if self._proc and self._proc.poll() is None:
+            try:
+                os.kill(self._proc.pid, signal.SIGCONT)
+                WIDGET.resume_speech()
+            except OSError:
+                pass
+
     def stop(self) -> None:
         self._interrupted.set()
+        WIDGET.stop_speech()
         if self._proc and self._proc.poll() is None:
             self._proc.kill()
         if self._thread and self._thread is not threading.current_thread():
             self._thread.join(timeout=2)
 
     def _speak(self, text: str) -> None:
-        sentences = [s for s in re.split(r"(?<=[.!?;:])\s+|\n+", clean_for_speech(text)) if s.strip()]
+        sentences = speech_chunks(clean_for_speech(text))
         if not sentences:
             return
         rate = 24_000
@@ -331,6 +455,7 @@ class Speaker:
                     samples = np.interp(np.linspace(0, len(samples), int(len(samples) * rate / sr)), np.arange(len(samples)), samples)
                 if self._interrupted.is_set():
                     break
+                WIDGET.speech(np.asarray(samples, dtype=np.float32), rate)
                 self._proc.stdin.write(samples.astype(np.float32).tobytes())
                 self._proc.stdin.flush()
             self._proc.stdin.close()
@@ -343,6 +468,26 @@ class Speaker:
         finally:
             if self._proc and self._proc.poll() is None:
                 self._proc.kill()
+
+
+def speech_chunks(text: str) -> list[str]:
+    """Splits a reply into growing chunks: a short first one (speech starts fast), then longer
+    ones. Each chunk is synthesized while the previous one plays, so there are no gaps, and
+    whole phrases get natural rhythm (one sentence at a time sounds choppy and robotic)."""
+    parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+    limits = [40, 120, 240]  # characters; the last limit repeats
+    chunks: list[str] = []
+    current = ""
+    for part in parts:
+        limit = limits[min(len(chunks), len(limits) - 1)]
+        if current and len(current) + len(part) + 1 > limit and len(current) >= limit // 3:
+            chunks.append(current)
+            current = part
+        else:
+            current = f"{current} {part}".strip()
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def clean_for_speech(text: str) -> str:
@@ -435,6 +580,26 @@ class Server:
             if text:
                 on_text(text)
 
+        # Live command progress for the desktop buddy (covers Siri and the dashboard too).
+        @sio.on("command:started")
+        def _started(data):  # noqa: ANN001
+            d = data or {}
+            WIDGET.send({"t": "cmd", "ev": "started", "source": d.get("source"), "text": str(d.get("command") or "")[:160]})
+
+        @sio.on("command:tool")
+        def _tool(data):  # noqa: ANN001
+            WIDGET.send({"t": "cmd", "ev": "tool", "tool": (data or {}).get("tool")})
+
+        @sio.on("command:action")
+        def _action(data):  # noqa: ANN001
+            a = (data or {}).get("action") or {}
+            WIDGET.send({"t": "cmd", "ev": "action", "tool": a.get("tool"), "ok": a.get("ok"), "summary": str(a.get("summary") or "")[:160]})
+
+        @sio.on("command:completed")
+        def _completed(data):  # noqa: ANN001
+            d = data or {}
+            WIDGET.send({"t": "cmd", "ev": "completed", "status": d.get("status"), "source": d.get("source") or d.get("sessionId"), "reply": str(d.get("reply") or "")[:240]})
+
         def run() -> None:
             while True:
                 try:
@@ -451,54 +616,113 @@ class Server:
 
 
 STOP_PHRASES = re.compile(
-    r"(never ?mind|cancel|stop( it| talking)?|be quiet|quiet|shut up|enough|nothing|forget it|that'?s (all|enough|fine)|"
+    r"(?:(?:hey )?jarvis,? )?(?:please )?"
+    r"(never ?mind|cancel|stop( it| that| talking| speaking)?|be quiet|quiet( please)?|shut up|enough|nothing|forget it|that'?s (all|enough|fine)|"
+    r"mute( yourself| it)?|silence|hush|shh+|shush|wait|"
     r"ok(ay)?,? thanks?( you)?|thanks?( you)?|no thanks?( you)?)[.!]?"
 )
 
 
-CANCEL_PHRASES = re.compile(r"(?:(?:hey )?jarvis,? )?(stop|stop it|stop that|cancel|cancel that|never ?mind|forget it|abort|wait,? stop|no,? stop)[.!]?")
+CANCEL_PHRASES = re.compile(
+    r"(?:(?:hey )?jarvis,? )?(stop|stop it|stop that|cancel|cancel that|never ?mind|forget it|abort|wait,? stop|no,? stop|"
+    r"mute|mute yourself|quiet|be quiet|shut up|silence|hush|shush)[.!]?"
+)
+
+
+MEDIA_REQUEST = re.compile(r"\b(pause|play|playing|resume|unpause|music|song|songs|video|youtube|spotify|track|playlist|podcast)\b")
+
+
+class MediaPauser:
+    """Pauses whatever is playing (any MPRIS player: browser videos, Spotify, mpv…) while you talk
+    to JARVIS, and resumes exactly those players afterwards unless you asked about media."""
+
+    def __init__(self, enabled: bool) -> None:
+        self.enabled = enabled and bool(shutil.which("playerctl"))
+        self.paused: list[str] = []
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _run(*args: str) -> str:
+        try:
+            return subprocess.run(["playerctl", *args], capture_output=True, text=True, timeout=2).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    def pause_all(self) -> None:
+        if not self.enabled:
+            return
+        with self._lock:
+            for player in self._run("-l").splitlines():
+                if player and self._run("-p", player, "status") == "Playing":
+                    self._run("-p", player, "pause")
+                    if player not in self.paused:
+                        self.paused.append(player)
+        if self.paused:
+            log.info("Paused media: %s", ", ".join(self.paused))
+
+    def keep_paused(self) -> None:
+        """The user asked about media themselves: leave the players as JARVIS leaves them."""
+        with self._lock:
+            self.paused = []
+
+    def resume(self) -> None:
+        with self._lock:
+            players, self.paused = self.paused, []
+            for player in players:
+                if self._run("-p", player, "status") == "Paused":  # untouched since we paused it
+                    self._run("-p", player, "play")
+        if players:
+            log.info("Resumed media: %s", ", ".join(players))
 
 
 class BargeInDetector:
-    """Decides when the user starts talking over JARVIS.
+    """Notices the user starting to talk over JARVIS, as fast as possible.
 
-    Needs ~0.3 s of continuous speech (Silero VAD) that is clearly louder than what the mic
-    picks up of JARVIS's own voice. With headphones that's just room noise; with laptop
-    speakers the echo raises the bar, so only your voice (closer and louder) cuts in.
+    Step 1 (suspect): one 80 ms chunk that Silero VAD calls speech and that is clearly louder
+    than what the mic hears of JARVIS's own voice. Playback is frozen right away.
+    Step 2 (confirm): with JARVIS silent there is no echo, so plain VAD decides. Two more speech
+    chunks within ~0.4 s confirm it's the user; otherwise playback resumes where it froze.
     """
 
-    SPEECH_CHUNKS = 4  # 4 x 80 ms
-    MIN_LEVEL = 0.012  # RMS of quiet speech at a laptop mic
-    ECHO_MARGIN = 1.8
-    WARMUP_CHUNKS = 6  # ~0.5 s
+    MIN_LEVEL = 0.010  # RMS of quiet speech at a laptop mic
+    ECHO_MARGIN = 1.5
+    WARMUP_CHUNKS = 4  # ~0.3 s to learn the echo level
+    CONFIRM_CHUNKS = 2
+    CONFIRM_WINDOW = 5  # chunks (~0.4 s)
 
     def __init__(self) -> None:
-        self.levels: list[float] = []  # recent mic levels while not detecting speech
-        self.run: list[np.ndarray] = []
-        self.hits = 0
+        self.levels: list[float] = []  # mic levels while JARVIS is audibly talking
         self.pre: list[np.ndarray] = []
+        self.suspected: list[np.ndarray] | None = None
+        self.confirmed = 0
 
-    def feed(self, chunk: np.ndarray, prob: float) -> list[np.ndarray] | None:
+    def suspect(self, chunk: np.ndarray, prob: float) -> bool:
         level = float(np.sqrt(np.mean((chunk.astype(np.float32) / 32768.0) ** 2)))
-        # What the mic hears of JARVIS (or the room) over the last ~3 s, before this run of speech.
-        history = self.levels[: max(0, len(self.levels) - len(self.run))]
+        history = self.levels
         self.levels = (self.levels + [level])[-40:]
         if len(history) < self.WARMUP_CHUNKS:
-            return None  # still learning the echo level
+            self.pre = (self.pre + [chunk])[-3:]
+            return False
         background = float(np.percentile(history, 90))
-        loud = level > max(self.MIN_LEVEL, background * self.ECHO_MARGIN)
-        if prob > 0.55 and loud:
-            self.run.append(chunk)
-            self.hits += 1
-            if self.hits >= self.SPEECH_CHUNKS:
-                return self.pre + self.run
-            return None
-        if self.run and prob > 0.3:  # brief dip inside a word: keep going, but don't count it
-            self.run.append(chunk)
-            return None
-        self.pre = (self.pre + self.run + [chunk])[-3:]
-        self.run = []
-        self.hits = 0
+        if prob > 0.5 and level > max(self.MIN_LEVEL, background * self.ECHO_MARGIN):
+            self.levels = history  # don't let the user's voice raise the echo estimate
+            self.suspected = self.pre + [chunk]
+            self.confirmed = 0
+            return True
+        self.pre = (self.pre + [chunk])[-3:]
+        return False
+
+    def confirm(self, chunk: np.ndarray, prob: float) -> bool | None:
+        """While frozen: True = it's the user, False = false alarm (resume), None = keep waiting."""
+        assert self.suspected is not None
+        self.suspected.append(chunk)
+        if prob > 0.5:
+            self.confirmed += 1
+            if self.confirmed >= self.CONFIRM_CHUNKS:
+                return True
+        if len(self.suspected) - len(self.pre) - 1 >= self.CONFIRM_WINDOW:
+            self.suspected = None
+            return False
         return None
 
 
@@ -531,6 +755,7 @@ class Assistant:
         self.muted = bool(settings.get("muted", False))
         self.listen_now = threading.Event()
         self.hud = Hud(cfg.waybar_signal)
+        self.media = MediaPauser(cfg.pause_media)
 
     # -- control socket (push-to-talk, mute, voice changes) -----------------
 
@@ -627,6 +852,7 @@ class Assistant:
             chunk = self.mic.read(timeout=1.0)
             if chunk is None:
                 continue
+            WIDGET.mic(chunk)
             prob = float(self.vad.predict(chunk, frame_size=640))
             if not started:
                 pre_roll = (pre_roll + [chunk])[-4:]  # keep ~0.3 s before speech starts
@@ -646,6 +872,14 @@ class Assistant:
     # -- one exchange ---------------------------------------------------------
 
     def converse(self, start_timeout: float, already: list[np.ndarray] | None = None) -> None:
+        """Pauses any playing media for the whole conversation, then resumes it."""
+        self.media.pause_all()
+        try:
+            self._converse(start_timeout, already)
+        finally:
+            self.media.resume()
+
+    def _converse(self, start_timeout: float, already: list[np.ndarray] | None = None) -> None:
         """Listen, ask, answer; then keep the conversation open for follow-ups."""
         while self.running:
             audio = self.record_utterance(start_timeout, already)
@@ -660,9 +894,12 @@ class Assistant:
             if STOP_PHRASES.fullmatch(text.strip().lower()):
                 chime("done")
                 return
+            if MEDIA_REQUEST.search(text.lower()):
+                self.media.keep_paused()
             self.hud.set("thinking", heard=text)
             res = self.ask_interruptibly(text)
             if res is None:  # cancelled by "stop"
+                WIDGET.send({"t": "cancelled"})
                 chime("done")
                 return
             if res.get("listen"):  # cancelled by "Hey Jarvis": take the new request
@@ -742,12 +979,19 @@ class Assistant:
             if not self.cfg.barge_in:
                 continue
             prob = float(self.vad.predict(chunk, frame_size=640))
-            speech = barge.feed(chunk, prob)
-            if speech is not None:
+            if barge.suspected is None:
+                if barge.suspect(chunk, prob):
+                    self.speaker.pause()  # silence now; decide in a moment
+                continue
+            verdict = barge.confirm(chunk, prob)
+            if verdict is True:
+                speech = barge.suspected or []
                 self.speaker.stop()
                 self.reset_wake()
                 log.info("Interrupted by the user")
                 return speech
+            if verdict is False:
+                self.speaker.resume()
         # Don't let the tail of our own voice count as the user's follow-up.
         time.sleep(0.15)
         self.mic.drain()
@@ -811,7 +1055,7 @@ class Assistant:
 def check(cfg: Config) -> int:
     """Self-test: models present, audio tools present, server reachable, key accepted."""
     ok = True
-    for name in ["oww/hey_jarvis_v0.1.onnx", "oww/melspectrogram.onnx", "oww/embedding_model.onnx", "oww/silero_vad.onnx", "kokoro-v1.0.int8.onnx", "voices-v1.0.bin"]:
+    for name in ["oww/hey_jarvis_v0.1.onnx", "oww/melspectrogram.onnx", "oww/embedding_model.onnx", "oww/silero_vad.onnx", "voices-v1.0.bin"]:
         present = (MODELS / name).exists()
         ok &= present
         print(f"{'ok ' if present else 'MISSING'}  model {name}")

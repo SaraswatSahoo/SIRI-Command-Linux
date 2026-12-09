@@ -5,6 +5,7 @@ import type { ActionRecord, Announcement, CommandResponse, CommandSource, System
 export interface BusEvents {
   'command:started': [{ id: string; sessionId: string; command: string; source: CommandSource }];
   'command:action': [{ id: string; action: ActionRecord }];
+  'command:tool': [{ id: string; tool: string }];
   'command:completed': [CommandResponse];
   'assistant:announce': [Announcement];
   'metrics:update': [SystemMetrics];

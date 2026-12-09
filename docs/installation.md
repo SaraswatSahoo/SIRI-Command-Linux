@@ -103,6 +103,12 @@ sudo bash scripts/setup-sudoers.sh --remove   # only if you enabled it
 ## Optional extras
 
 - **Status icon in Waybar.** Add the block from `scripts/waybar-jarvis.jsonc` to your Waybar layout, along with `"custom/jarvis"` in a modules list. It shows idle, listening, thinking, speaking or muted. Left-click to talk, middle-click to mute, right-click to open the dashboard.
+- **Desktop buddy.** A little pixel robot pops up in the bottom-right corner while JARVIS is active. It shows a cyan equalizer that follows your voice while JARVIS listens, a bubble with what it's doing ("Pondering…", "Typing…") while it works, and an amber equalizer while JARVIS speaks. Then it hops and fades away. Click it to talk (or to stop JARVIS talking), right-click to mute, double-click to dismiss. It also shows up for Siri and dashboard commands. Install it with:
+  ```bash
+  cp scripts/jarvis-widget.service ~/.config/systemd/user/
+  systemctl --user enable --now jarvis-widget
+  ```
+  It uses the system Python with `gtk4-layer-shell` and `python-gobject` (`sudo pacman -S gtk4-layer-shell python-gobject`). Settings go in `~/.config/jarvis/widget.json`: `{"corner": "bottom-right", "size": 0.6, "margin": 12, "linger": 3}` (`size` 1.0 is the large version). Run `python3 packages/widget/jarvis_widget.py --demo` with `LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so` to watch every state.
 - **Push-to-talk key.** Paste `scripts/hyprland-jarvis.lua` into your Hyprland config: SUPER+ALT+J to talk, SUPER+ALT+SHIFT+J to mute (SUPER+J is often taken).
 - **Away detection.** `scripts/hypridle-jarvis.conf` tells JARVIS when you've been idle for 5 minutes. Without it, JARVIS only notices the lock screen. While you're away, alerts go to your phone, and you get a "welcome back" recap when you return.
 - **Phone push (ntfy).** Set `NTFY_URL=https://ntfy.sh/<a long random topic>` and subscribe to that topic in the ntfy iPhone app. Alerts reach your phone while you're away, and "send my screen to my phone" works. ntfy.sh is a public relay; anyone who knows the topic name can read it, so use a long random one, or self-host ntfy.

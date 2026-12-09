@@ -31,6 +31,7 @@ export function attachSocket(http: HttpServer, services: Services, allowedOrigin
   const { events } = services;
   events.on('command:started', (d) => io.emit('command:started', d));
   events.on('command:action', (d) => io.emit('command:action', d));
+  events.on('command:tool', (d) => io.emit('command:tool', d));
   events.on('command:completed', (d) => io.emit('command:completed', d));
   events.on('assistant:announce', (d) => io.emit('assistant:announce', d));
   events.on('metrics:update', (d) => io.emit('metrics:update', d));

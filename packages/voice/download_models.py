@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODELS = HERE / "models"
 KOKORO_BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
-KOKORO_FILES = ["kokoro-v1.0.int8.onnx", "voices-v1.0.bin"]
+KOKORO_FILES = ["kokoro-v1.0.onnx", "voices-v1.0.bin"]  # full precision: much more natural than int8, same speed
 
 
 def fetch(url: str, dest: Path) -> None:

@@ -113,6 +113,21 @@ describe('Claude Code backend', () => {
     expect(services.history.auditLog(5).some((a) => a.tool === 'set_volume' && a.ok)).toBe(true);
   });
 
+  it('streams tool starts and results live while Claude works', async () => {
+    const live: string[] = [];
+    const { ask, services } = await start([
+      async (claude) => {
+        await claude.call('set_volume', { level: 30 });
+        expect(live).toEqual(['start set_volume', 'done set_volume']);
+        return { ok: true, text: 'Done.', sessionId: 's' };
+      },
+    ]);
+    services.events.on('command:tool', (d) => live.push(`start ${d.tool}`));
+    services.events.on('command:action', (d) => live.push(`done ${d.action.tool}`));
+    await ask('volume 30');
+    expect(live).toEqual(['start set_volume', 'done set_volume']);
+  });
+
   it('holds risky tool calls until the user approves', async () => {
     let result: any;
     const { ask, exec } = await start([

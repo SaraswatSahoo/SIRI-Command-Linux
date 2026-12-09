@@ -42,7 +42,8 @@ export class CommandService {
     log.info({ id, sessionId, source, command }, 'Command received');
 
     const onAction = (action: CommandResponse['actions'][number]) => this.events.emit('command:action', { id, action });
-    const result = await this.agent.handle({ text: command, sessionId, source, confirm: req.confirm, onAction }).catch((err: Error) => {
+    const onToolStart = (tool: string) => this.events.emit('command:tool', { id, tool });
+    const result = await this.agent.handle({ text: command, sessionId, source, confirm: req.confirm, onAction, onToolStart }).catch((err: Error) => {
       log.error({ err }, 'Agent threw');
       const fallback: AgentResult = { reply: 'Something went wrong on my side. Please try again.', status: 'error', actions: [], handledBy: 'none' };
       return fallback;
