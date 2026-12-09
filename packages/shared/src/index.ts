@@ -5,7 +5,7 @@
 
 export const ASSISTANT_NAME = 'JARVIS';
 
-export type CommandSource = 'siri' | 'voice' | 'dashboard' | 'api';
+export type CommandSource = 'siri' | 'voice' | 'dashboard' | 'api' | 'schedule';
 
 export interface CommandRequest {
   /** What the user said or typed. */
@@ -136,7 +136,7 @@ export interface HealthResponse {
   status: 'ok';
   version: string;
   assistant: string;
-  llm: { provider: 'anthropic'; model: string; configured: boolean; problem: string | null };
+  llm: { provider: 'anthropic' | 'claude-code'; model: string; configured: boolean; problem: string | null };
   uptimeSeconds: number;
 }
 

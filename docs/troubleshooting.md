@@ -4,6 +4,10 @@ Start with the logs: `journalctl --user -u jarvis -u jarvis-voice -e`
 
 | Symptom | Fix |
 |---|---|
+| Typing, key presses or window commands do nothing | JARVIS needs Hyprland (`hyprctl`) and `wl-clipboard`. It detects both the classic and the Lua (`hyprland.lua`, 0.56+) dispatch syntax. Text is typed by pasting it (your clipboard is put back afterwards), so the target app must accept pastes. |
+| "Claude Code isn't signed in" | Run `claude auth login`, then `systemctl --user restart jarvis`. |
+| "needs extra usage credits" | The Claude Code model isn't included in your plan. Set `CLAUDE_CODE_MODEL=sonnet` in `.env` and restart. |
+| "hit the usage limit on your Claude plan" | Your subscription's limit is used up until it resets. Simple commands still work offline. |
 | "I can't sign in to Claude" | Run `ant auth login`, or set `ANTHROPIC_API_KEY` in `.env`, then `systemctl --user restart jarvis`. |
 | "My Claude account seems to be out of credit" | Add credit in the Claude Console. Simple commands keep working offline in the meantime. |
 | Server won't start: "Invalid configuration" | The message names the bad setting in `.env`. `SIRI_API_KEY` must be at least 24 characters. |

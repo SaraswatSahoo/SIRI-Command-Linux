@@ -29,6 +29,11 @@ async function main(): Promise<void> {
 
   services.reminders.start();
   if (config.BATTERY_ALERTS) services.battery.start();
+  if (config.DISK_ALERTS) services.disk.start();
+  if (config.SERVICE_ALERTS) services.servicesMonitor.start();
+  if (config.DOCKER_ALERTS && services.exec.has('docker')) services.docker.start();
+  services.presence.start();
+  if (config.SCHEDULES) services.scheduleRunner.start();
 
   http.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {

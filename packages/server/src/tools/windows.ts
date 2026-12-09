@@ -75,7 +75,7 @@ export const windowTools = [
       const hypr = new Hyprland(ctx.exec);
       const [match] = await hypr.findWindows(query);
       if (!match) throw new ToolError(`No open window matches "${query}".`);
-      await hypr.dispatch('focuswindow', `address:${match.address}`);
+      await hypr.act({ kind: 'focus_window', address: match.address });
       return `Focused ${describeWindow(match)}.`;
     },
   }),
@@ -97,13 +97,13 @@ export const windowTools = [
       if (target.toLowerCase() === 'active') {
         const w = await hypr.activeWindow();
         if (!w) throw new ToolError('There is no focused window.');
-        await hypr.dispatch('closewindow', `address:${w.address}`);
+        await hypr.act({ kind: 'close_window', address: w.address });
         return `Closed ${describeWindow(w)}.`;
       }
       const matches = await hypr.findWindows(target);
       if (!matches.length) throw new ToolError(`No open window matches "${target}".`);
       const toClose = all ? matches : matches.slice(0, 1);
-      for (const w of toClose) await hypr.dispatch('closewindow', `address:${w.address}`);
+      for (const w of toClose) await hypr.act({ kind: 'close_window', address: w.address });
       return `Closed ${toClose.length} window${toClose.length > 1 ? 's' : ''}: ${toClose.map(describeWindow).join('; ')}.`;
     },
   }),
@@ -115,7 +115,7 @@ export const windowTools = [
     input: z.object({ workspace: z.number().int().min(1).max(10) }),
     risk: 'safe',
     async run({ workspace }, ctx) {
-      await new Hyprland(ctx.exec).dispatch('workspace', String(workspace));
+      await new Hyprland(ctx.exec).act({ kind: 'workspace', id: workspace });
       return `Switched to workspace ${workspace}.`;
     },
   }),
@@ -134,7 +134,7 @@ export const windowTools = [
       const hypr = new Hyprland(ctx.exec);
       const w = window ? (await hypr.findWindows(window))[0] : await hypr.activeWindow();
       if (!w) throw new ToolError(window ? `No open window matches "${window}".` : 'There is no focused window.');
-      await hypr.dispatch(follow ? 'movetoworkspace' : 'movetoworkspacesilent', `${workspace},address:${w.address}`);
+      await hypr.act({ kind: 'move_to_workspace', address: w.address, workspace, follow });
       return `Moved ${describeWindow(w)} to workspace ${workspace}.`;
     },
   }),
@@ -148,10 +148,10 @@ export const windowTools = [
     async run({ action }, ctx) {
       const hypr = new Hyprland(ctx.exec);
       if (!(await hypr.activeWindow())) throw new ToolError('There is no focused window.');
-      if (action === 'fullscreen') await hypr.dispatch('fullscreen', '0');
-      else if (action === 'maximize') await hypr.dispatch('fullscreen', '1');
-      else if (action === 'float') await hypr.dispatch('togglefloating');
-      else await hypr.dispatch('pin');
+      if (action === 'fullscreen') await hypr.act({ kind: 'fullscreen', mode: 'fullscreen' });
+      else if (action === 'maximize') await hypr.act({ kind: 'fullscreen', mode: 'maximized' });
+      else if (action === 'float') await hypr.act({ kind: 'toggle_float' });
+      else await hypr.act({ kind: 'pin' });
       return `Toggled ${action} on the focused window.`;
     },
   }),

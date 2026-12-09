@@ -14,6 +14,7 @@ out/
 .env.development.local
 .env.test.local
 .env.production.local
+.env.bak-*
 
 # Database & runtime data
 data/

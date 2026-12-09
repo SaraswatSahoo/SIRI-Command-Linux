@@ -74,6 +74,9 @@ export function sessionEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proces
     if (found) env.HYPRLAND_INSTANCE_SIGNATURE = found;
   }
 
+  // ydotoold (mouse clicks) listens in the runtime dir when started as a user service.
+  if (!env.YDOTOOL_SOCKET && existsSync(join(runtime, '.ydotool_socket'))) env.YDOTOOL_SOCKET = join(runtime, '.ydotool_socket');
+
   if (!env.DBUS_SESSION_BUS_ADDRESS && existsSync(join(runtime, 'bus'))) {
     env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${join(runtime, 'bus')}`;
   }

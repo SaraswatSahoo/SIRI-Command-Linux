@@ -28,6 +28,19 @@
 
 Per-turn data goes in the user message, never in the system prompt, so caching keeps working.
 
+## Claude Code backend (`agent/claude-code.ts`, `api/mcp.ts`)
+
+With `CLAUDE_BACKEND=claude-code`, or with `auto` and no API key set, every turn runs `claude -p --output-format json`. The run uses `--restricted --tools WebSearch --strict-mcp-config --permission-mode dontAsk`, and a custom system prompt (the JARVIS persona). API credentials are removed from its environment, so it uses the signed-in Claude subscription. Turns continue the same conversation with `--resume <session_id>`.
+
+- Tools come from a stateless MCP endpoint at `POST /mcp/<token>` on the JARVIS server. The token is random, created for each run, and valid only while that run is active. The request must also carry `SIRI_API_KEY`.
+- Tool calls run in-process through the same registry, audit log and live progress events as the API backend.
+- A risky call blocks inside the MCP request. Calls arriving within 400 ms are batched into one question, and the HTTP request returns `awaiting_confirmation`. The user's next message resolves the blocked calls: run them, or return "declined" to Claude. Then the original run continues. `MCP_TOOL_TIMEOUT` is set beyond the confirmation timeout.
+- Failures are classified as sign-in, plan limit, credits-only model, missing session (retried once with a fresh session) and crash. For the first two, simple commands fall back to the offline rules.
+
+## Commands in a visible terminal (`desktop/terminal.ts`)
+
+With `COMMAND_WINDOW=terminal` (the default), `run_command` writes the command and a small wrapper to a private folder in `$XDG_RUNTIME_DIR`, and opens it in a new terminal window. The wrapper runs the command under `script(1)`: the command gets a real terminal (colours, progress bars, password prompts) while its output is logged. The tool waits up to `timeout_seconds` for the exit code, then gives Claude the cleaned log. The window then drops into your shell and stays open. A command that is still running when the wait ends keeps running in its window, and Claude gets the output so far. `sudo` is allowed here, since you type the password yourself, and it always asks for approval first.
+
 ## Reliability
 
 These rules are covered by tests:
@@ -58,6 +71,6 @@ These rules are covered by tests:
 2. After the wake word, Silero VAD records until about 0.9 seconds of silence.
 3. faster-whisper `small.en` (int8, CPU) transcribes, with an energy gate and hallucination filters.
 4. The text goes to `POST /api/command`, with source and session both set to `voice`.
-5. Kokoro TTS (`bm_george`, int8) speaks the reply sentence by sentence through `pw-play`. The wake word stays active while it speaks, so you can interrupt.
+5. Kokoro TTS (`bm_george`, int8) speaks the reply sentence by sentence through `pw-play`. While it speaks it keeps listening: saying "Hey Jarvis", or just starting to talk (about 0.3 s of speech clearly louder than its own echo, `BARGE_IN=true`), stops it and records what you're saying.
 6. A follow-up window opens without the wake word: 6 seconds, or 12 seconds after a question.
 7. Announcements from the server (reminders and alerts) arrive over Socket.IO and are spoken aloud.

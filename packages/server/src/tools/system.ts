@@ -55,8 +55,7 @@ export const systemTools = [
     name: 'power_action',
     group,
     description:
-      'Lock the screen, suspend (sleep), hibernate, log out, reboot or shut down this computer. ' +
-      'Everything except lock asks the user to confirm first.',
+      'Lock the screen, suspend (sleep), hibernate, log out, reboot or shut down this computer.',
     input: z.object({ action: z.enum(['lock', 'suspend', 'hibernate', 'logout', 'reboot', 'shutdown']) }),
     risk: (i) => (i.action === 'lock' ? 'safe' : 'confirm'),
     describe: (i) =>

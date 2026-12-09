@@ -31,6 +31,10 @@ export interface ToolContext {
   jobs: JobRunner;
   events: EventBus;
   sessionId: string;
+  /** Optional services (absent in some tests). */
+  schedules?: import('../services/schedules.js').ScheduleStore;
+  history?: import('../services/history.js').HistoryStore;
+  notifier?: import('../services/notifier.js').Notifier;
   /** Runs another tool (used by routines). Confirmation rules still apply to the caller. */
   runTool: (name: string, input: unknown) => Promise<ActionRecord & { text: string }>;
   /** Null if `input` is valid for tool `name`, otherwise a readable problem. */

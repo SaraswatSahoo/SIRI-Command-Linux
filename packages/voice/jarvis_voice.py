@@ -3,7 +3,7 @@ JARVIS voice front end.
 
   "Hey Jarvis" (openWakeWord) -> record until you stop talking (Silero VAD)
   -> transcribe (faster-whisper, CPU int8) -> POST /api/command
-  -> speak the reply (Kokoro TTS via PipeWire), interruptible by saying "Hey Jarvis" again
+  -> speak the reply (Kokoro TTS via PipeWire); start talking (or say "Hey Jarvis") to interrupt
   -> keep listening a few seconds for a follow-up, no wake word needed.
 
 Reminders and alerts pushed by the server are spoken aloud too.
@@ -13,11 +13,13 @@ Audio goes through PipeWire's pw-record / pw-play, so no PortAudio is needed.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import queue
 import re
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -34,6 +36,80 @@ RATE = 16_000
 CHUNK = 1280  # 80 ms, what openWakeWord expects
 
 log = logging.getLogger("jarvis-voice")
+
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "jarvis"
+CONTROL_SOCKET = RUNTIME / "voice.sock"
+WAYBAR_FILE = RUNTIME / "waybar.json"
+SETTINGS_FILE = Path.home() / ".config" / "jarvis" / "voice.json"
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads(SETTINGS_FILE.read_text())
+    except Exception:
+        return {}
+
+
+def save_settings(**changes: object) -> None:
+    data = {**load_settings(), **changes}
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(data, indent=2))
+
+
+class Hud:
+    """Publishes the assistant's state for a Waybar custom module (return-type json) and wakes Waybar."""
+
+    ICONS = {"idle": "󰍬", "listening": "󰑊", "thinking": "󰔟", "speaking": "󰕾", "muted": "󰍭"}
+    LABELS = {"idle": "Say \u201cHey Jarvis\u201d", "listening": "Listening\u2026", "thinking": "Thinking\u2026", "speaking": "Speaking", "muted": "Microphone muted"}
+
+    def __init__(self, signal_number: int) -> None:
+        self.signal_number = signal_number
+        # Only poke Waybar if its config has our module (an unhandled real-time signal would kill it).
+        self.waybar_has_module = self._waybar_configured()
+        self.state = ""
+        self.heard = ""
+        self.said = ""
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _waybar_configured() -> bool:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "waybar"
+        try:
+            return any("custom/jarvis" in f.read_text(errors="ignore") for f in base.rglob("*") if f.is_file() and f.stat().st_size < 1_000_000)
+        except Exception:
+            return False
+
+    def set(self, state: str, heard: str | None = None, said: str | None = None) -> None:
+        if heard is not None:
+            self.heard = heard
+        if said is not None:
+            self.said = said
+        if state == self.state and heard is None and said is None:
+            return
+        self.state = state
+        tip = [f"JARVIS: {self.LABELS.get(state, state)}"]
+        if self.heard:
+            tip.append(f"You: {self.heard[:120]}")
+        if self.said:
+            tip.append(f"JARVIS: {self.said[:200]}")
+        data = {"text": self.ICONS.get(state, "󰍬"), "alt": state, "class": state, "tooltip": "\n".join(tip)}
+        try:
+            tmp = WAYBAR_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False))
+            tmp.replace(WAYBAR_FILE)
+            if self.waybar_has_module:
+                    subprocess.run(["pkill", f"-RTMIN+{self.signal_number}", "-x", "waybar"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+        except Exception:
+            pass
+
+
+def send_control(command: str) -> str:
+    """Sends one command to the running voice client (used by the CLI flags and the server)."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5)
+        sock.connect(str(CONTROL_SOCKET))
+        sock.sendall(command.encode() + b"\n")
+        return sock.recv(4096).decode().strip()
 
 
 # --------------------------------------------------------------------------- config
@@ -66,6 +142,8 @@ class Config:
     followup_seconds: float
     listen_seconds: float
     end_silence: float
+    barge_in: bool
+    waybar_signal: int
 
     @staticmethod
     def load() -> "Config":
@@ -81,6 +159,8 @@ class Config:
             followup_seconds=float(env.get("FOLLOWUP_SECONDS", "6")),
             listen_seconds=float(env.get("LISTEN_SECONDS", "7")),
             end_silence=float(env.get("END_SILENCE_SECONDS", "0.9")),
+            barge_in=env.get("BARGE_IN", "true").strip().lower() not in ("false", "0", "no", "off"),
+            waybar_signal=int(env.get("WAYBAR_SIGNAL", "8")),
         )
 
 
@@ -201,6 +281,13 @@ class Speaker:
         self._proc: subprocess.Popen[bytes] | None = None
         self._interrupted = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def set_voice(self, voice: str) -> bool:
+        if voice not in self.tts.get_voices():
+            return False
+        self.voice = voice
+        self.lang = "en-gb" if voice.startswith("b") else "en-us"
+        return True
 
     @property
     def speaking(self) -> bool:
@@ -323,6 +410,13 @@ class Server:
             return {"reply": "The server had a problem with that request.", "awaitingConfirmation": False, "status": "error"}
         return r.json()
 
+    def cancel(self) -> None:
+        """Stops the request JARVIS is working on for the voice session."""
+        try:
+            self.http.post("/api/sessions/voice/reset", timeout=5)
+        except Exception:
+            pass
+
     def healthy(self) -> bool:
         try:
             return self.http.get("/api/health", timeout=3).status_code == 200
@@ -356,6 +450,58 @@ class Server:
 # --------------------------------------------------------------------------- assistant loop
 
 
+STOP_PHRASES = re.compile(
+    r"(never ?mind|cancel|stop( it| talking)?|be quiet|quiet|shut up|enough|nothing|forget it|that'?s (all|enough|fine)|"
+    r"ok(ay)?,? thanks?( you)?|thanks?( you)?|no thanks?( you)?)[.!]?"
+)
+
+
+CANCEL_PHRASES = re.compile(r"(?:(?:hey )?jarvis,? )?(stop|stop it|stop that|cancel|cancel that|never ?mind|forget it|abort|wait,? stop|no,? stop)[.!]?")
+
+
+class BargeInDetector:
+    """Decides when the user starts talking over JARVIS.
+
+    Needs ~0.3 s of continuous speech (Silero VAD) that is clearly louder than what the mic
+    picks up of JARVIS's own voice. With headphones that's just room noise; with laptop
+    speakers the echo raises the bar, so only your voice (closer and louder) cuts in.
+    """
+
+    SPEECH_CHUNKS = 4  # 4 x 80 ms
+    MIN_LEVEL = 0.012  # RMS of quiet speech at a laptop mic
+    ECHO_MARGIN = 1.8
+    WARMUP_CHUNKS = 6  # ~0.5 s
+
+    def __init__(self) -> None:
+        self.levels: list[float] = []  # recent mic levels while not detecting speech
+        self.run: list[np.ndarray] = []
+        self.hits = 0
+        self.pre: list[np.ndarray] = []
+
+    def feed(self, chunk: np.ndarray, prob: float) -> list[np.ndarray] | None:
+        level = float(np.sqrt(np.mean((chunk.astype(np.float32) / 32768.0) ** 2)))
+        # What the mic hears of JARVIS (or the room) over the last ~3 s, before this run of speech.
+        history = self.levels[: max(0, len(self.levels) - len(self.run))]
+        self.levels = (self.levels + [level])[-40:]
+        if len(history) < self.WARMUP_CHUNKS:
+            return None  # still learning the echo level
+        background = float(np.percentile(history, 90))
+        loud = level > max(self.MIN_LEVEL, background * self.ECHO_MARGIN)
+        if prob > 0.55 and loud:
+            self.run.append(chunk)
+            self.hits += 1
+            if self.hits >= self.SPEECH_CHUNKS:
+                return self.pre + self.run
+            return None
+        if self.run and prob > 0.3:  # brief dip inside a word: keep going, but don't count it
+            self.run.append(chunk)
+            return None
+        self.pre = (self.pre + self.run + [chunk])[-3:]
+        self.run = []
+        self.hits = 0
+        return None
+
+
 class Assistant:
     def __init__(self, cfg: Config) -> None:
         from openwakeword.model import Model
@@ -377,6 +523,80 @@ class Assistant:
         self.mic = Microphone()
         self.announcements: queue.Queue[str] = queue.Queue()
         self.running = True
+        settings = load_settings()
+        if settings.get("voice"):
+            self.speaker.set_voice(str(settings["voice"]))
+        if settings.get("speed"):
+            self.speaker.speed = float(settings["speed"])
+        self.muted = bool(settings.get("muted", False))
+        self.listen_now = threading.Event()
+        self.hud = Hud(cfg.waybar_signal)
+
+    # -- control socket (push-to-talk, mute, voice changes) -----------------
+
+    def control(self, command: str) -> str:
+        cmd, _, arg = command.strip().partition(" ")
+        cmd = cmd.lower()
+        if cmd == "listen":
+            if self.muted:
+                self.muted = False
+                save_settings(muted=False)
+            self.listen_now.set()
+            self.speaker.stop()
+            return "ok listening"
+        if cmd in ("mute", "unmute", "toggle-mute"):
+            self.muted = (not self.muted) if cmd == "toggle-mute" else cmd == "mute"
+            save_settings(muted=self.muted)
+            self.hud.set("muted" if self.muted else "idle")
+            return "ok muted" if self.muted else "ok unmuted"
+        if cmd == "stop":
+            self.speaker.stop()
+            return "ok stopped"
+        if cmd == "voices":
+            return "ok " + ",".join(sorted(self.speaker.tts.get_voices()))
+        if cmd == "voice":
+            if not self.speaker.set_voice(arg.strip()):
+                return "error unknown voice"
+            save_settings(voice=arg.strip())
+            return f"ok voice {arg.strip()}"
+        if cmd == "speed":
+            try:
+                speed = min(1.6, max(0.6, float(arg)))
+            except ValueError:
+                return "error bad speed"
+            self.speaker.speed = speed
+            save_settings(speed=speed)
+            return f"ok speed {speed}"
+        if cmd == "status":
+            return f"ok {self.hud.state} voice={self.speaker.voice} speed={self.speaker.speed} muted={self.muted}"
+        return "error unknown command"
+
+    def serve_control(self) -> None:
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        try:
+            CONTROL_SOCKET.unlink()
+        except FileNotFoundError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(CONTROL_SOCKET))
+        os.chmod(CONTROL_SOCKET, 0o600)
+        srv.listen(4)
+
+        def loop() -> None:
+            while self.running:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                with conn:
+                    try:
+                        conn.settimeout(3)
+                        line = conn.recv(1024).decode(errors="replace").strip()
+                        conn.sendall((self.control(line) + "\n").encode())
+                    except Exception as e:
+                        log.debug("Control connection: %s", e)
+
+        threading.Thread(target=loop, name="control", daemon=True).start()
 
     # -- wake word ---------------------------------------------------------
 
@@ -392,12 +612,14 @@ class Assistant:
 
     # -- listening ---------------------------------------------------------
 
-    def record_utterance(self, start_timeout: float) -> np.ndarray | None:
-        """Waits up to start_timeout for speech, then records until a pause. None if nobody spoke."""
+    def record_utterance(self, start_timeout: float, already: list[np.ndarray] | None = None) -> np.ndarray | None:
+        """Waits up to start_timeout for speech, then records until a pause. None if nobody spoke.
+        `already` is speech captured while interrupting JARVIS: recording continues from it."""
         self.vad.reset_states()
+        self.hud.set("listening")
         pre_roll: list[np.ndarray] = []
-        audio: list[np.ndarray] = []
-        started = False
+        audio: list[np.ndarray] = list(already or [])
+        started = bool(audio)
         silence = 0.0
         waited = 0.0
         chunk_s = CHUNK / RATE
@@ -423,10 +645,11 @@ class Assistant:
 
     # -- one exchange ---------------------------------------------------------
 
-    def converse(self, start_timeout: float) -> None:
+    def converse(self, start_timeout: float, already: list[np.ndarray] | None = None) -> None:
         """Listen, ask, answer; then keep the conversation open for follow-ups."""
         while self.running:
-            audio = self.record_utterance(start_timeout)
+            audio = self.record_utterance(start_timeout, already)
+            already = None
             if audio is None:
                 return
             t0 = time.monotonic()
@@ -434,58 +657,134 @@ class Assistant:
             log.info("Heard (%.1fs): %r", time.monotonic() - t0, text)
             if not text:
                 return
-            if re.fullmatch(r"(never ?mind|cancel|stop|nothing|forget it|that'?s all)[.!]?", text.strip().lower()):
+            if STOP_PHRASES.fullmatch(text.strip().lower()):
                 chime("done")
                 return
-            res = self.server.ask(text)
+            self.hud.set("thinking", heard=text)
+            res = self.ask_interruptibly(text)
+            if res is None:  # cancelled by "stop"
+                chime("done")
+                return
+            if res.get("listen"):  # cancelled by "Hey Jarvis": take the new request
+                chime("wake")
+                start_timeout = self.cfg.listen_seconds
+                continue
             reply = res.get("reply") or res.get("voiceResponse") or "Done."
             log.info("Reply (%.1fs): %s", time.monotonic() - t0, reply)
-            if not self.speak_interruptibly(reply):
-                # Interrupted by "Hey Jarvis": listen to the new request right away.
-                chime("wake")
+            interruption = self.speak_interruptibly(reply)
+            if interruption is not None:
+                # The user cut in: listen to them right away (continuing what they already said).
+                already = interruption
                 start_timeout = self.cfg.listen_seconds
                 continue
             # Follow-up window (longer when JARVIS asked a yes/no question).
             start_timeout = self.cfg.followup_seconds * (2 if res.get("awaitingConfirmation") or reply.rstrip().endswith("?") else 1)
 
-    def speak_interruptibly(self, text: str) -> bool:
-        """Speaks text. Returns False if the user interrupted with the wake word."""
+    def ask_interruptibly(self, text: str) -> dict | None:
+        """Asks the server while still listening: "stop" cancels (None), "Hey Jarvis" cancels and listens again."""
+        result: dict = {}
+        worker = threading.Thread(target=lambda: result.update(self.server.ask(text)), name="ask", daemon=True)
+        worker.start()
+        self.reset_wake()
+        self.vad.reset_states()
+        speech: list[np.ndarray] = []
+        silence = 0.0
+        chunk_s = CHUNK / RATE
+        while worker.is_alive() and self.running:
+            chunk = self.mic.read(timeout=0.2)
+            if chunk is None:
+                continue
+            if self.heard_wake_word(chunk):
+                log.info("Cancelled by the wake word")
+                self.server.cancel()
+                worker.join(timeout=10)
+                self.reset_wake()
+                self.mic.drain()
+                return {"listen": True}
+            prob = float(self.vad.predict(chunk, frame_size=640))
+            if prob > 0.5:
+                speech.append(chunk)
+                silence = 0.0
+            elif speech:
+                speech.append(chunk)
+                silence += chunk_s
+                if silence >= 0.6:
+                    if len(speech) * chunk_s <= 2.5:  # short phrase: maybe "stop"
+                        said = self.stt(np.concatenate(speech))
+                        if said and CANCEL_PHRASES.fullmatch(said.strip().lower()):
+                            log.info("Cancelled: %r", said)
+                            self.server.cancel()
+                            worker.join(timeout=10)
+                            return None
+                    speech, silence = [], 0.0
+        worker.join()
+        return result
+
+    def speak_interruptibly(self, text: str) -> list[np.ndarray] | None:
+        """Speaks text, listening the whole time. Returns None if it finished, or the audio the
+        user has said so far if they interrupted (empty after "Hey Jarvis")."""
+        self.mic.drain()
+        self.hud.set("speaking", said=text)
         self.speaker.say(text)
         self.reset_wake()
+        self.vad.reset_states()
+        barge = BargeInDetector()
         while self.speaker.speaking:
             chunk = self.mic.read(timeout=0.2)
-            if chunk is not None and self.heard_wake_word(chunk):
+            if chunk is None:
+                continue
+            if self.heard_wake_word(chunk):
                 self.speaker.stop()
                 self.reset_wake()
                 self.mic.drain()
-                return False
+                chime("wake")
+                return []
+            if not self.cfg.barge_in:
+                continue
+            prob = float(self.vad.predict(chunk, frame_size=640))
+            speech = barge.feed(chunk, prob)
+            if speech is not None:
+                self.speaker.stop()
+                self.reset_wake()
+                log.info("Interrupted by the user")
+                return speech
         # Don't let the tail of our own voice count as the user's follow-up.
         time.sleep(0.15)
         self.mic.drain()
-        return True
+        return None
 
     # -- main loop -------------------------------------------------------------
 
     def run(self) -> None:
         self.mic.start()
+        self.serve_control()
         self.server.listen_for_announcements(self.announcements.put)
         if not self.server.healthy():
             log.warning("JARVIS server is not reachable at %s yet; will keep trying on each request.", self.cfg.url)
         log.info("Ready. Say “Hey Jarvis”.")
         while self.running:
+            self.hud.set("muted" if self.muted else "idle")
+            if self.listen_now.is_set():  # push-to-talk
+                self.listen_now.clear()
+                self.mic.drain()
+                chime("wake")
+                self.converse(self.cfg.listen_seconds)
+                self.reset_wake()
+                self.mic.drain()
+                continue
             try:
                 text = self.announcements.get_nowait()
                 log.info("Announcement: %s", text)
                 chime("done")
-                if self.speak_interruptibly(text):
+                interruption = self.speak_interruptibly(text)
+                if interruption is None:
                     continue
-                chime("wake")
-                self.converse(self.cfg.listen_seconds)
+                self.converse(self.cfg.listen_seconds, interruption)
                 continue
             except queue.Empty:
                 pass
             chunk = self.mic.read(timeout=0.5)
-            if chunk is None:
+            if chunk is None or self.muted:
                 continue
             if self.heard_wake_word(chunk):
                 log.info("Wake word")
@@ -498,6 +797,10 @@ class Assistant:
 
     def shutdown(self) -> None:
         self.running = False
+        try:
+            CONTROL_SOCKET.unlink()
+        except FileNotFoundError:
+            pass
         self.speaker.stop()
         self.mic.stop()
 
@@ -534,11 +837,23 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="verify models, audio tools and server, then exit")
     parser.add_argument("--say", metavar="TEXT", help="speak TEXT with the configured voice and exit")
     parser.add_argument("--ask", metavar="TEXT", help="send TEXT to JARVIS, speak the reply and exit")
+    parser.add_argument("--listen", action="store_true", help="push-to-talk: make the running client listen now (bind this to a key)")
+    parser.add_argument("--toggle-mute", action="store_true", help="mute/unmute the microphone of the running client")
+    parser.add_argument("--stop", action="store_true", help="stop speaking")
+    parser.add_argument("--control", metavar="CMD", help="send a raw control command (voices, voice NAME, speed X, status)")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     for noisy in ("httpx", "httpcore", "socketio", "engineio", "faster_whisper", "phonemizer"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    remote = "listen" if args.listen else "toggle-mute" if args.toggle_mute else "stop" if args.stop else args.control
+    if remote:
+        try:
+            print(send_control(remote))
+            return 0
+        except OSError as e:
+            print(f"JARVIS voice client is not running ({e})", file=sys.stderr)
+            return 1
     cfg = Config.load()
 
     if args.check:

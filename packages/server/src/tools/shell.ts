@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { homedir } from 'node:os';
 import { defineTool, ToolError, type ToolContext } from './types.js';
 import { resolveHomePath } from './files.js';
+import { findTerminal, followRun, runInTerminal } from '../desktop/terminal.js';
 
 // Arch package names start with a letter/digit; a leading '-' would be read as a flag.
 const PKG_NAME = /^[a-z0-9@_+][a-z0-9@._+-]{0,99}$/;
@@ -47,18 +48,37 @@ export const shellTools = [
     group: 'Shell',
     description:
       'Run a shell command (bash) in the home folder or a given folder and get its output. Use for things no other tool covers ' +
-      '(disk usage of a folder, checking a service, converting a file…). ALWAYS asks the user to approve the exact command first. ' +
-      'Prefer read-only commands; never use sudo here.',
+      '(disk usage of a folder, checking a service, converting a file, building or running a project…). ' +
+      'The command opens in a new terminal window so the user can watch it and interact with it (e.g. type a sudo password); ' +
+      'you get its output when it finishes, or what it printed so far if it is still running after timeout_seconds ' +
+      '(long-running things like servers or watchers keep running in that window).',
     input: z.object({
       command: z.string().min(1).max(2000),
       folder: z.string().max(500).default('~'),
-      timeout_seconds: z.number().int().min(1).max(300).default(60),
+      timeout_seconds: z.number().int().min(1).max(600).default(120),
     }),
     risk: 'confirm',
-    describe: (i) => `run this command: ${i.command}`,
+    describe: (i) => `${commandPurpose(i.command)}: ${i.command}`,
     async run({ command, folder, timeout_seconds }, ctx) {
-      if (/^\s*sudo\b/.test(command)) throw new ToolError('I won\'t run sudo commands; they need your password in a terminal.');
       const cwd = resolveHomePath(folder);
+      const terminal = ctx.config.COMMAND_WINDOW === 'terminal' ? findTerminal(ctx.exec, ctx.config.TERMINAL_APP) : null;
+      if (terminal) {
+        const r = await runInTerminal(ctx.exec, {
+          command,
+          cwd,
+          waitMs: timeout_seconds * 1000,
+          terminal,
+          title: `JARVIS: ${command.split('\n')[0]!.slice(0, 60)}`,
+        });
+        const out = cap(r.output, 8000) || '(no output)';
+        if (r.code === null) {
+          const label = commandLabel(command);
+          ctx.jobs.track(label, followRun(r.dir).then((f) => ({ ok: f.code === null ? null : f.code === 0, output: f.output })));
+          return `Started in a new ${terminal} window and still running after ${timeout_seconds}s (it keeps running there; the user can see it, and will be told when it finishes). Output so far:\n${out}`;
+        }
+        return `Ran in a new ${terminal} window (left open for the user). Exit code ${r.code}.\nOutput:\n${out}`;
+      }
+      if (/^\s*sudo\b/.test(command)) throw new ToolError('I won\'t run sudo commands in the background; they need your password in a terminal.');
       const r = await ctx.exec.run('bash', ['-c', command], { cwd, timeoutMs: timeout_seconds * 1000, allowFail: true, maxOutput: 50_000 });
       const out = [r.stdout && `stdout:\n${cap(r.stdout)}`, r.stderr && `stderr:\n${cap(r.stderr, 3000)}`].filter(Boolean).join('\n');
       return `Exit code ${r.code}.\n${out || '(no output)'}`;
@@ -91,7 +111,7 @@ export const packageTools = [
     group: 'Packages',
     description:
       'Install an Arch package by exact name (from search_packages). Prefers the official repos; falls back to the AUR. ' +
-      'Runs in the background and notifies the user when done. Asks the user first.',
+      'Runs in the background and notifies the user when done.',
     input: z.object({ name: z.string().regex(PKG_NAME, 'Use the exact lowercase package name.'), source: z.enum(['auto', 'repo', 'aur']).default('auto') }),
     risk: 'confirm',
     describe: (i) => `install the package "${i.name}"${i.source === 'aur' ? ' from the AUR (community-maintained, not vetted)' : ''}`,
@@ -119,7 +139,7 @@ export const packageTools = [
   defineTool({
     name: 'remove_package',
     group: 'Packages',
-    description: 'Uninstall a package (and its unneeded dependencies). Asks the user first.',
+    description: 'Uninstall a package (and its unneeded dependencies).',
     input: z.object({ name: z.string().regex(PKG_NAME) }),
     risk: 'confirm',
     describe: (i) => `uninstall the package "${i.name}"`,
@@ -157,7 +177,7 @@ export const packageTools = [
   defineTool({
     name: 'update_system',
     group: 'Packages',
-    description: 'Run a full system upgrade (pacman -Syu, plus AUR packages via yay if aur=true) in the background. Asks the user first.',
+    description: 'Run a full system upgrade (pacman -Syu, plus AUR packages via yay if aur=true) in the background.',
     input: z.object({ aur: z.boolean().default(false) }),
     risk: 'confirm',
     describe: (i) => `run a full system update${i.aur ? ' including AUR packages' : ''}`,
@@ -279,3 +299,33 @@ export const devTools = [
     },
   }),
 ];
+
+/** What a shell command does, in a few spoken words (for approval questions). */
+export function commandPurpose(command: string): string {
+  const c = command.trim();
+  const rules: Array<[RegExp, string]> = [
+    [/(^|[\s;&|])(sudo|doas|pkexec)\b/, 'run something as administrator'],
+    [/(^|[\s;&|])(rm|rmdir|shred|truncate)\b|-delete\b/, 'delete files'],
+    [/(^|[\s;&|])(dd|mkfs(\.\w+)?|wipefs|fdisk|parted|sfdisk)\b/, 'change a disk'],
+    [/(^|[\s;&|])(kill|killall|pkill)\b/, 'stop running programs'],
+    [/(^|[\s;&|])(shutdown|reboot|poweroff|halt|loginctl)\b/, 'end your session or power off'],
+    [/(^|[\s;&|])systemctl\b/, 'change a system service'],
+    [/(^|[\s;&|])(pacman|yay|paru)\b/, 'change installed packages'],
+    [/(^|[\s;&|])git\b/, 'change a git repository'],
+    [/(^|[\s;&|])docker\b/, 'remove Docker data'],
+    [/(^|[\s;&|])(chmod|chown|chattr)\b/, 'change file permissions'],
+    [/(^|[\s;&|])mv\b/, 'move or rename files'],
+    [/(curl|wget)[^|]*\|/, 'run a script from the internet'],
+    [/>(?!&)/, 'overwrite a file'],
+  ];
+  for (const [re, purpose] of rules) if (re.test(c)) return `run a command that would ${purpose}`;
+  return 'run a terminal command';
+}
+
+/** A short spoken name for a command, for "… finished" announcements. */
+export function commandLabel(command: string): string {
+  const first = command.trim().split('\n')[0]!.replace(/\s+/g, ' ').replace(/^(cd\s+\S+\s*(&&|;)\s*)+/, '');
+  const words = first.split(' ').filter((w) => !/^(sudo|cd|&&|;)$/.test(w) && !w.startsWith('-'));
+  const short = words.slice(0, 3).join(' ').slice(0, 40);
+  return `The ${short || 'command'} command`;
+}

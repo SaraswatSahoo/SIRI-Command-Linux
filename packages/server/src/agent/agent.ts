@@ -7,9 +7,10 @@ import type { ToolContext } from '../tools/types.js';
 import type { MemoryStore } from '../services/memory.js';
 import type { RoutineStore } from '../services/routines.js';
 import { buildSystemPrompt, buildTurnContext } from './prompt.js';
-import { classifyConfirmation, toSpeakable } from './text.js';
+import { classifyConfirmation, spokenConfirmation, toSpeakable } from './text.js';
 import { matchQuick } from './quick.js';
 import { createLogger } from '../logger.js';
+import type { Brain } from './brain.js';
 
 const log = createLogger('agent');
 
@@ -85,12 +86,18 @@ class TurnFailed extends Error {
   }
 }
 
-export class Agent {
+export class Agent implements Brain {
+  readonly backend = 'api' as const;
   private readonly sessions = new Map<string, Session>();
   private readonly system: string;
 
   constructor(private readonly deps: AgentDeps) {
     this.system = buildSystemPrompt(deps.config);
+  }
+
+  /** When true, offline rules still run with QUICK_COMMANDS=never (used when no brain is reachable). */
+  private get allowQuickWhenNever(): boolean {
+    return !this.deps.createMessage;
   }
 
   /** Last credential/billing problem seen talking to Claude (cleared on the next success). */
@@ -178,6 +185,25 @@ export class Agent {
     });
   }
 
+  // ---- Helpers shared with other brains (the Claude Code backend) ----------------
+
+  /** Runs one tool with the full tool context, audit and live progress. */
+  async executeTool(sessionId: string, name: string, input: unknown, record: (a: ActionRecord) => void) {
+    return this.execute(this.session(sessionId), name, input, record);
+  }
+
+  /** Offline keyword rules; null if nothing matched (or quick commands are off). */
+  async quickCommand(sessionId: string, text: string, record: (a: ActionRecord) => void, actions: ActionRecord[]): Promise<AgentResult | null> {
+    return this.tryQuick(this.session(sessionId), text, record, actions);
+  }
+
+  /** The user's text with the per-turn context block in front. */
+  async promptFor(sessionId: string, input: AgentInput): Promise<string> {
+    const session = this.session(sessionId);
+    session.recap = [];
+    return this.userText(session, input);
+  }
+
   // ---------------------------------------------------------------------------
 
   private async newTurn(session: Session, input: AgentInput, record: (a: ActionRecord) => void, actions: ActionRecord[]): Promise<AgentResult> {
@@ -245,7 +271,7 @@ export class Agent {
   }
 
   private async tryQuick(session: Session, text: string, record: (a: ActionRecord) => void, actions: ActionRecord[]): Promise<AgentResult | null> {
-    if (this.deps.config.QUICK_COMMANDS === 'never' && this.deps.createMessage) return null;
+    if (this.deps.config.QUICK_COMMANDS === 'never' && !this.allowQuickWhenNever) return null;
     const match = matchQuick(text);
     if (!match) return null;
     if (match.kind === 'reply') return { reply: match.text, status: 'success', actions, handledBy: 'offline' };
@@ -310,7 +336,7 @@ export class Agent {
             const info: PendingConfirmationInfo = { actions: descriptions, expiresAt: new Date(expiresAt).toISOString() };
             session.pending = { uses, riskyIds: new Set(risky.map((u) => u.id)), info, expiresAt, source };
             return {
-              reply: `Just to confirm, should I ${joinWithAnd(descriptions)}?`,
+              reply: spokenConfirmation(descriptions),
               status: 'awaiting_confirmation',
               actions,
               confirmation: info,
@@ -530,10 +556,6 @@ export function recapOf(messages: MessageParam[]): string[] {
   return lines.slice(-6);
 }
 
-function joinWithAnd(items: string[]): string {
-  if (items.length <= 1) return items[0] ?? '';
-  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
-}
 
 function lowerFirst(s: string): string {
   if (/^I\b/.test(s) || /^[A-Z]{2}/.test(s)) return s; // "I can't…", acronyms

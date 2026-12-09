@@ -166,8 +166,8 @@ describe('agent: confirmations', () => {
     const first = await ask('run echo hi', { sessionId: 'c' });
     expect(first.status).toBe('awaiting_confirmation');
     expect(first.awaitingConfirmation).toBe(true);
-    expect(first.reply).toBe('Just to confirm, should I run this command: echo hi?');
-    expect(first.confirmation?.actions).toEqual(['run this command: echo hi']);
+    expect(first.reply).toBe('Should I run a terminal command?');
+    expect(first.confirmation?.actions).toEqual(['run a terminal command: echo hi']);
     expect(exec.commands().some((c) => c.startsWith('bash'))).toBe(false);
 
     claude.script((params) => {

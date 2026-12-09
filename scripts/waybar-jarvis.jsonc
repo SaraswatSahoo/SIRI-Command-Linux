@@ -1,0 +1,17 @@
+// JARVIS status for Waybar. Add "custom/jarvis" to modules-left/center/right in your Waybar
+// layout, and paste this block into the config (with HyDE: into your layout file).
+"custom/jarvis": {
+  "exec": "cat ${XDG_RUNTIME_DIR}/jarvis/waybar.json 2>/dev/null || echo '{\"text\":\"󰍭\",\"tooltip\":\"JARVIS voice is not running\",\"class\":\"offline\"}'",
+  "return-type": "json",
+  "interval": "once",
+  "signal": 8,
+  "on-click": "/home/saraswat/SIRI-Command-Linux/packages/voice/.venv/bin/python /home/saraswat/SIRI-Command-Linux/packages/voice/jarvis_voice.py --listen",
+  "on-click-middle": "/home/saraswat/SIRI-Command-Linux/packages/voice/.venv/bin/python /home/saraswat/SIRI-Command-Linux/packages/voice/jarvis_voice.py --toggle-mute",
+  "on-click-right": "xdg-open http://localhost:7341",
+  "tooltip": true
+}
+// Optional style (style.css):
+// #custom-jarvis.listening { color: #7dd3fc; }
+// #custom-jarvis.thinking  { color: #fbbf24; }
+// #custom-jarvis.speaking  { color: #86efac; }
+// #custom-jarvis.muted, #custom-jarvis.offline { color: #9ca3af; }

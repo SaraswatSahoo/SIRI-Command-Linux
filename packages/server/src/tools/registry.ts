@@ -5,6 +5,15 @@ import { ToolError, type Risk, type RiskContext, type ToolContext, type ToolDef,
 import { CommandError } from '../desktop/exec.js';
 import { createLogger } from '../logger.js';
 import { windowTools } from './windows.js';
+import { inputTools } from './input.js';
+import { careTools } from './care.js';
+import { codingTools } from './coding.js';
+import { browserTools } from './browser.js';
+import { mouseTools } from './mouse.js';
+import { proactiveTools } from './proactive.js';
+import { voiceTools } from './voice.js';
+import { phoneTools } from './phone.js';
+import { CONSEQUENTIAL } from '../desktop/browser.js';
 import { audioTools } from './audio.js';
 import { desktopTools } from './desktop.js';
 import { systemTools } from './system.js';
@@ -19,6 +28,14 @@ const log = createLogger('tools');
 
 export const ALL_TOOLS: ToolDef[] = [
   ...windowTools,
+  ...inputTools,
+  ...careTools,
+  ...codingTools,
+  ...browserTools,
+  ...mouseTools,
+  ...proactiveTools,
+  ...voiceTools,
+  ...phoneTools,
   ...audioTools,
   ...desktopTools,
   ...systemTools,
@@ -63,11 +80,51 @@ export function redactInput(input: unknown): Record<string, unknown> {
   return out;
 }
 
+/** Shell commands that delete, kill, overwrite or change the system. */
+const DANGEROUS_COMMAND =
+  /(^|[\s;&|(`])(sudo|doas|pkexec|rm|rmdir|shred|dd|mkfs(\.\w+)?|wipefs|fdisk|parted|sfdisk|kill|killall|pkill|shutdown|reboot|poweroff|halt|systemctl|loginctl|pacman|yay|paru|chmod|chown|chattr|mv|truncate|crontab|userdel|passwd|git\s+(push|reset|clean|checkout\s+--|branch\s+-D)|docker\s+(rm|rmi|prune|system\s+prune|volume\s+rm)|curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh)\b|>(?!&)|\bfind\b[^;|]*-(delete|exec)/;
+
+/** With CONFIRM_LEVEL=minimal, the only actions still confirmed: hard or impossible to undo. */
+export function hardToUndo(name: string, input: Record<string, unknown>): boolean {
+  switch (name) {
+    case 'power_action':
+      return ['shutdown', 'reboot', 'logout', 'hibernate'].includes(String(input.action));
+    case 'remove_package':
+      return true;
+    case 'write_text_file':
+      return input.mode === 'overwrite';
+    case 'run_command':
+      return DANGEROUS_COMMAND.test(String(input.command ?? ''));
+    case 'browser_click':
+      return input.consequential === true || CONSEQUENTIAL.test(String(input.label ?? ''));
+    case 'click':
+      return input.consequential === true || CONSEQUENTIAL.test(String(input.label ?? ''));
+    case 'drag':
+      return input.consequential === true;
+    case 'browser_type':
+      return input.consequential === true;
+    case 'clean_up':
+      return (input.targets as string[] | undefined)?.some((t) => t === 'docker' || t === 'old_node_modules') ?? false;
+    case 'type_text':
+      // Typing a command and pressing Enter is running it.
+      return input.press_enter === true && DANGEROUS_COMMAND.test(String(input.text ?? ''));
+    case 'ha_call_service':
+      return true; // only reaches here for locks, alarms, garage/doors (see the tool's risk)
+    case 'run_routine':
+      return true; // its steps include something hard to undo (risk is computed per step)
+    default:
+      return false;
+  }
+}
+
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDef>();
   private schemaCache: Anthropic.Beta.BetaTool[] | null = null;
 
+  private readonly confirmLevel: 'minimal' | 'standard' | 'off';
+
   constructor(defs: ToolDef[], availability: Pick<ToolContext, 'config' | 'exec'>) {
+    this.confirmLevel = availability.config.CONFIRM_LEVEL ?? 'minimal';
     for (const def of defs) {
       if (this.tools.has(def.name)) throw new Error(`Duplicate tool name: ${def.name}`);
       if (def.available && !def.available(availability)) continue;
@@ -120,12 +177,15 @@ export class ToolRegistry {
     const def = this.tools.get(name);
     const v = this.validate(name, input);
     if (!def || !v.ok) return 'confirm';
-    if (typeof def.risk === 'string') return def.risk;
+    let base: Risk;
     try {
-      return def.risk(v.data, { ...rc, riskOf: (n, i) => this.riskOf(n, i, rc) });
+      base = typeof def.risk === 'string' ? def.risk : def.risk(v.data, { ...rc, riskOf: (n, i) => this.riskOf(n, i, rc) });
     } catch {
-      return 'confirm';
+      base = 'confirm';
     }
+    if (base !== 'confirm' || this.confirmLevel === 'standard') return base;
+    if (this.confirmLevel === 'off') return 'safe';
+    return hardToUndo(name, v.data as Record<string, unknown>) ? 'confirm' : 'safe';
   }
 
   /** Human sentence for a confirmation prompt. */

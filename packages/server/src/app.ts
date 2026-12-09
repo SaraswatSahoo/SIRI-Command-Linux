@@ -8,6 +8,7 @@ import type { Services } from './container.js';
 import { requireApiKey } from './api/auth.js';
 import { apiRoutes, errorHandler, publicRoutes } from './api/routes.js';
 import { REPO_ROOT } from './config.js';
+import { mcpRouter } from './api/mcp.js';
 
 export function allowedOrigins(config: Services['config']): string[] {
   return config.CORS_ORIGINS.split(',')
@@ -61,6 +62,10 @@ export function createApp(services: Services, dashboardDir = resolve(REPO_ROOT, 
       message: { error: 'Too many requests, slow down a little.' },
     }),
   );
+
+  // Tool endpoint for the Claude Code backend (per-run token + API key).
+  if (services.claudeCode) app.use('/mcp', express.json({ limit: '1mb' }));
+  if (services.claudeCode) app.use(mcpRouter(services.registry, services.claudeCode, services.config.SIRI_API_KEY));
 
   app.use('/api', express.json({ limit: '256kb' }));
   app.use('/api', express.text({ type: 'text/plain', limit: '64kb' }));

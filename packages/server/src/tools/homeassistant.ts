@@ -79,7 +79,7 @@ export const homeAssistantTools = [
     group,
     description:
       'Control a smart-home device through a Home Assistant service, e.g. domain "light" service "turn_on" with data {"brightness_pct": 40}, ' +
-      'or "climate"/"set_temperature", "media_player"/"volume_set". Locks, alarms, garage doors and covers ask the user first.',
+      'or "climate"/"set_temperature", "media_player"/"volume_set".',
     input: z.object({
       domain: z.string().regex(/^[a-z_]+$/),
       service: z.string().regex(/^[a-z_]+$/),

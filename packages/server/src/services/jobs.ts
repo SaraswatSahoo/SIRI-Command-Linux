@@ -55,6 +55,32 @@ export class JobRunner {
     return job;
   }
 
+  /**
+   * Tracks work that is already running elsewhere (e.g. a command in a terminal window) and
+   * announces when it finishes.
+   */
+  track(title: string, done: Promise<{ ok: boolean | null; output: string }>): Job {
+    const job: Job = { id: randomUUID().slice(0, 8), title, status: 'running', startedAt: new Date().toISOString(), finishedAt: null, output: '' };
+    this.jobs.set(job.id, job);
+    void done
+      .then(
+        (r) => {
+          if (r.ok === null) {
+            this.jobs.delete(job.id); // lost track of it (window closed or ran too long): stay quiet
+            return;
+          }
+          job.status = r.ok ? 'succeeded' : 'failed';
+          job.output = r.output.slice(-2000);
+          job.finishedAt = new Date().toISOString();
+          const text = r.ok ? `${title} finished.` : `${title} failed. ${lastLine(job.output)}`;
+          void this.notifier.notify(text, 'job', r.ok ? 'normal' : 'critical');
+        },
+        () => this.jobs.delete(job.id),
+      )
+      .finally(() => this.prune());
+    return job;
+  }
+
   list(): Job[] {
     return [...this.jobs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }

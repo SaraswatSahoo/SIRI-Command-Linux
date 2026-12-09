@@ -49,7 +49,9 @@ Actions that are destructive or hard to undo **always ask first**: shutdown or r
 
 ```bash
 bash scripts/setup.sh
-ant auth login            # sign in to Claude (or put ANTHROPIC_API_KEY=... in .env)
+# Brain: if Claude Code is signed in with your Claude subscription, JARVIS uses it automatically.
+# For the pay-as-you-go API instead: CLAUDE_BACKEND=api in .env, then
+ant auth login            # or set ANTHROPIC_API_KEY
 systemctl --user restart jarvis
 ```
 

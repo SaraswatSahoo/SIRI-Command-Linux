@@ -55,3 +55,20 @@ export function stripWakeWord(text: string, assistantName: string): string {
   const stripped = text.replace(re, '').trim();
   return stripped || text.trim();
 }
+
+/**
+ * The spoken approval question: short, without the raw command, file paths or details
+ * (those stay in the dashboard's confirmation card).
+ */
+export function spokenConfirmation(descriptions: string[]): string {
+  const short = descriptions.map((d) =>
+    d
+      .replace(/:\s[\s\S]*$/, '')
+      .replace(/\s*\([^)]*\)/g, '')
+      .replace(/(?:~|\/)[^\s"]*\/([^\s/"]+)/g, '$1')
+      .trim(),
+  );
+  const unique = [...new Set(short)];
+  const list = unique.length <= 1 ? (unique[0] ?? 'do that') : `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`;
+  return `Should I ${list}?`;
+}

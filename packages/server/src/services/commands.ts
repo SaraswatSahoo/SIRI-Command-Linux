@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { CommandRequest, CommandResponse, CommandSource } from '@siri-command/shared';
-import type { Agent, AgentResult } from '../agent/agent.js';
+import type { AgentResult } from '../agent/agent.js';
+import type { Brain } from '../agent/brain.js';
 import type { EventBus } from '../events.js';
 import type { HistoryStore } from './history.js';
 import { stripWakeWord } from '../agent/text.js';
@@ -12,7 +13,7 @@ export const SOURCES: CommandSource[] = ['siri', 'voice', 'dashboard', 'api'];
 
 export class CommandService {
   constructor(
-    private readonly agent: Agent,
+    private readonly agent: Brain,
     private readonly history: HistoryStore,
     private readonly events: EventBus,
     private readonly assistantName: string,
@@ -29,10 +30,11 @@ export class CommandService {
     return this.finish(id, 'dashboard', 'dashboard', command, started, result);
   }
 
-  async process(req: CommandRequest): Promise<CommandResponse> {
+  /** `internalSource` is for JARVIS's own requests (schedules); API callers can't set it. */
+  async process(req: CommandRequest, internalSource?: CommandSource): Promise<CommandResponse> {
     const started = Date.now();
     const id = `cmd_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const source: CommandSource = req.source && SOURCES.includes(req.source) ? req.source : 'api';
+    const source: CommandSource = internalSource ?? (req.source && SOURCES.includes(req.source) ? req.source : 'api');
     const sessionId = (req.sessionId?.trim() || source).slice(0, 64);
     const command = stripWakeWord(req.command ?? '', this.assistantName).slice(0, 4000);
 

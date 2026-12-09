@@ -14,9 +14,21 @@ import { JobRunner } from './services/jobs.js';
 import { Notifier } from './services/notifier.js';
 import { HistoryStore } from './services/history.js';
 import { CommandService } from './services/commands.js';
-import { BatteryMonitor } from './services/monitors.js';
+import { BatteryMonitor, DiskMonitor, DockerMonitor, ServiceMonitor } from './services/monitors.js';
+import { ScheduleRunner, ScheduleStore } from './services/schedules.js';
+import { Presence } from './services/presence.js';
 import { MetricsBroadcaster, readBattery } from './services/metrics.js';
 import { Agent, type CreateMessage } from './agent/agent.js';
+import type { Brain } from './agent/brain.js';
+import {
+  ClaudeCodeAgent,
+  claudeAuthStatus,
+  claudeCodeWorkdir,
+  findClaudeBinary,
+  systemClaudeRunner,
+  type ClaudeCodeRunner,
+} from './agent/claude-code.js';
+import { REPO_ROOT } from './config.js';
 import { createLogger } from './logger.js';
 
 const log = createLogger('container');
@@ -33,9 +45,18 @@ export interface Services {
   routines: RoutineStore;
   jobs: JobRunner;
   history: HistoryStore;
-  agent: Agent;
+  /** The active brain (Anthropic API agent or Claude Code). */
+  agent: Brain;
+  /** Set when the Claude Code backend is active (serves the MCP endpoint). */
+  claudeCode: ClaudeCodeAgent | null;
   commands: CommandService;
   battery: BatteryMonitor;
+  disk: DiskMonitor;
+  servicesMonitor: ServiceMonitor;
+  docker: DockerMonitor;
+  schedules: ScheduleStore;
+  scheduleRunner: ScheduleRunner;
+  presence: Presence;
   metrics: MetricsBroadcaster;
   shutdown: () => void;
 }
@@ -44,6 +65,8 @@ export interface ServiceOverrides {
   exec?: Exec;
   createMessage?: CreateMessage | null;
   probe?: () => Promise<unknown>;
+  claudeRunner?: ClaudeCodeRunner | null;
+  claudeAuthStatus?: () => Promise<{ loggedIn: boolean; authMethod?: string } | null>;
   tools?: ToolDef[];
   scanApps?: () => DesktopApp[];
   environment?: () => Promise<{ activeWindow?: string | null; battery?: string | null }>;
@@ -68,6 +91,15 @@ export function createClaude(model: string): { createMessage: CreateMessage; pro
   };
 }
 
+/** auto: the API when an API key is configured, otherwise Claude Code if it is installed. */
+export function chooseBackend(config: AppConfig, overrides: ServiceOverrides = {}): 'api' | 'claude-code' {
+  if (config.CLAUDE_BACKEND !== 'auto') return config.CLAUDE_BACKEND;
+  if (overrides.claudeRunner !== undefined) return 'claude-code';
+  if (overrides.createMessage !== undefined) return 'api';
+  if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) return 'api';
+  return findClaudeBinary(config.CLAUDE_CODE_PATH) ? 'claude-code' : 'api';
+}
+
 export function buildServices(config: AppConfig, overrides: ServiceOverrides = {}): Services {
   const db = openDatabase(config.DB_PATH);
   const events = new EventBus();
@@ -78,6 +110,9 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
   const reminders = new ReminderService(db, notifier);
   const routines = new RoutineStore(db);
   routines.seedPresets();
+  const schedules = new ScheduleStore(db);
+  schedules.seedPresets();
+  const presence = new Presence(exec, config.BREAK_REMINDER_MINUTES);
   const jobs = new JobRunner(exec, notifier);
   const history = new HistoryStore(db);
   const registry = new ToolRegistry(overrides.tools ?? ALL_TOOLS, { config, exec });
@@ -94,20 +129,59 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
       };
     });
 
-  const agent = new Agent({
+  const backend = chooseBackend(config, overrides);
+  const agentDeps = {
     config,
     registry,
     memory,
     routines,
-    ...(overrides.createMessage === undefined
-      ? (createClaude(config.CLAUDE_MODEL) ?? { createMessage: null })
-      : { createMessage: overrides.createMessage, probe: overrides.probe }),
     environment,
-    toolContext: (sessionId) => ({ exec, apps, config, memory, reminders, routines, jobs, events, sessionId }),
-  });
+    toolContext: (sessionId: string) => ({ exec, apps, config, memory, reminders, routines, jobs, events, sessionId, schedules, history, notifier }),
+  };
+
+  let agent: Brain;
+  let claudeCode: ClaudeCodeAgent | null = null;
+  if (backend === 'claude-code') {
+    const binary = overrides.claudeRunner === undefined ? findClaudeBinary(config.CLAUDE_CODE_PATH) : null;
+    const runner = overrides.claudeRunner !== undefined ? overrides.claudeRunner : binary ? systemClaudeRunner(binary, claudeCodeWorkdir(REPO_ROOT)) : null;
+    const host = ['0.0.0.0', '::', ''].includes(config.HOST) ? '127.0.0.1' : config.HOST;
+    claudeCode = new ClaudeCodeAgent({
+      config,
+      registry,
+      routines,
+      tools: new Agent({ ...agentDeps, createMessage: null }),
+      runner,
+      mcpBaseUrl: `http://${host.includes(':') ? `[${host}]` : host}:${config.SERVER_PORT}`,
+      authStatus: overrides.claudeAuthStatus ?? claudeAuthStatus(binary),
+    });
+    agent = claudeCode;
+    log.info({ binary: binary ?? (runner ? 'test runner' : 'not found') }, 'Using Claude Code (your Claude subscription) as the brain');
+  } else {
+    agent = new Agent({
+      ...agentDeps,
+      ...(overrides.createMessage === undefined
+        ? (createClaude(config.CLAUDE_MODEL) ?? { createMessage: null })
+        : { createMessage: overrides.createMessage, probe: overrides.probe }),
+    });
+  }
 
   const commands = new CommandService(agent, history, events, config.ASSISTANT_NAME);
   const battery = new BatteryMonitor(notifier);
+  const disk = new DiskMonitor(notifier);
+  const servicesMonitor = new ServiceMonitor(notifier, exec);
+  const docker = new DockerMonitor(notifier);
+  const scheduleRunner = new ScheduleRunner(schedules, async (s) => {
+    const res = await commands.process({ command: s.prompt, sessionId: `schedule-${s.id}` }, 'schedule');
+    if (res.reply) await notifier.notify(res.reply, 'info');
+  });
+  notifier.presence = presence;
+  presence.onReturn(() => {
+    notifier.welcomeBack();
+  });
+  presence.onBreakNudge((minutes) => {
+    const hours = minutes >= 90 ? `${Math.round(minutes / 30) / 2} hours` : `${minutes} minutes`;
+    void notifier.notify(`You've been at it for ${hours} straight. Maybe stretch, grab some water, rest your eyes for a few minutes?`, 'info', 'low');
+  });
   const metrics = new MetricsBroadcaster(events);
 
   return {
@@ -123,12 +197,25 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
     jobs,
     history,
     agent,
+    claudeCode,
     commands,
     battery,
+    disk,
+    servicesMonitor,
+    docker,
+    schedules,
+    scheduleRunner,
+    presence,
     metrics,
     shutdown: () => {
+      agent.shutdown?.();
       reminders.stop();
       battery.stop();
+      disk.stop();
+      servicesMonitor.stop();
+      docker.stop();
+      scheduleRunner.stop();
+      presence.stop();
       metrics.setWatching(false);
       try {
         db.close();

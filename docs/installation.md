@@ -35,16 +35,28 @@ It is safe to run again. An existing `.env` is kept.
 
 ### Claude sign-in
 
-JARVIS uses the standard Anthropic credential chain. Either:
+JARVIS can think with either of two brains. `CLAUDE_BACKEND=auto` (the default) uses the API if an API key is set, and otherwise Claude Code.
+
+**Your Claude subscription (Pro/Max), with no API key.** If Claude Code is installed and signed in with your Claude account (`claude auth status` shows `"authMethod": "claude.ai"`), JARVIS uses it automatically. Each request runs `claude -p` in a locked-down mode:
+- only JARVIS's own tools (served to it over a local MCP endpoint) and web search are available
+- no shell, file or code tools
+- none of your Claude Code settings, hooks or plugins
+- risky actions still wait for your yes
+
+Requests count toward your plan's usage limits. The default model is `sonnet` (`CLAUDE_CODE_MODEL`), because some models need extra usage credits on some plans. If Claude Code says its sign-in is expiring or has ended, run `claude auth login` (or `/login` inside `claude`) before continuing. Otherwise it can switch to a Console sign-in and bill that organization. Check that your plan's terms allow this kind of personal automation.
+
+**The Anthropic API (pay as you go).** Set `CLAUDE_BACKEND=api`, then either:
 
 - run `ant auth login` once (the browser sign-in; no key to copy), or
 - add `ANTHROPIC_API_KEY=sk-ant-...` to `.env`.
 
-Then run `systemctl --user restart jarvis`. Without credentials, JARVIS still handles simple commands offline ("volume 30", "lock the screen", "what time is it") and tells you it can't reach Claude for everything else.
+The API backend uses `claude-opus-5-5` with server-side fallback enabled (`CLAUDE_FALLBACKS=true`): if the main model declines a request, a fallback model may answer.
+
+Then run `systemctl --user restart jarvis`, and check the brain in use with `curl localhost:7341/api/health`. Without credentials, JARVIS still handles simple commands offline ("volume 30", "lock the screen", "what time is it") and tells you it can't reach Claude for everything else.
 
 ### Optional: passwordless package installs
 
-`sudo bash scripts/setup-sudoers.sh` lets JARVIS run `pacman` without your password. It still asks you to confirm every install, removal and update.
+`sudo bash scripts/setup-sudoers.sh` lets JARVIS run `pacman` without your password. Removals still ask for your confirmation. Installs and updates do too if you set `CONFIRM_LEVEL=standard`.
 
 Passwordless pacman is effectively root access, so leave this off if you'd rather type your password. Remove it with `sudo bash scripts/setup-sudoers.sh --remove`.
 
@@ -86,3 +98,13 @@ systemctl --user disable --now jarvis jarvis-voice
 rm ~/.config/systemd/user/jarvis*.service
 sudo bash scripts/setup-sudoers.sh --remove   # only if you enabled it
 ```
+
+
+## Optional extras
+
+- **Status icon in Waybar.** Add the block from `scripts/waybar-jarvis.jsonc` to your Waybar layout, along with `"custom/jarvis"` in a modules list. It shows idle, listening, thinking, speaking or muted. Left-click to talk, middle-click to mute, right-click to open the dashboard.
+- **Push-to-talk key.** Paste `scripts/hyprland-jarvis.lua` into your Hyprland config: SUPER+ALT+J to talk, SUPER+ALT+SHIFT+J to mute (SUPER+J is often taken).
+- **Away detection.** `scripts/hypridle-jarvis.conf` tells JARVIS when you've been idle for 5 minutes. Without it, JARVIS only notices the lock screen. While you're away, alerts go to your phone, and you get a "welcome back" recap when you return.
+- **Phone push (ntfy).** Set `NTFY_URL=https://ntfy.sh/<a long random topic>` and subscribe to that topic in the ntfy iPhone app. Alerts reach your phone while you're away, and "send my screen to my phone" works. ntfy.sh is a public relay; anyone who knows the topic name can read it, so use a long random one, or self-host ntfy.
+- **Phone ↔ laptop (KDE Connect).** `sudo pacman -S kdeconnect`, install KDE Connect on the iPhone, and pair them on the same Wi-Fi. This enables "ring my phone", "send this file/link to my phone" and phone battery checks. On iOS, SMS and notification mirroring aren't possible.
+- **JARVIS's browser.** The first time JARVIS uses the web, it opens its own Chrome window with a separate profile (`~/.local/share/jarvis/chrome`). Sign in there only to the sites you want JARVIS to use. Your everyday Chrome profile is never touched.

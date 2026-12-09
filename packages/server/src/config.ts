@@ -30,8 +30,37 @@ const schema = z.object({
   CLAUDE_EFFORT: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('medium'),
   CLAUDE_FALLBACKS: boolString.default(true),
   CLAUDE_WEB_SEARCH: boolString.default(true),
+  /**
+   * Which brain to use. api = Anthropic API (API key / `ant auth login`, pay per use).
+   * claude-code = the local Claude Code CLI, i.e. your Claude subscription.
+   * auto = api if an API key is set, otherwise Claude Code if it is installed.
+   */
+  CLAUDE_BACKEND: z.enum(['auto', 'api', 'claude-code']).default('auto'),
+  /** Path to the `claude` binary (default: found on PATH or in ~/.local/bin). */
+  CLAUDE_CODE_PATH: z.string().default(''),
+  /**
+   * Model for the Claude Code backend (alias like sonnet/opus or a full name). Defaults to sonnet:
+   * included in Claude plans and quick enough for voice. Blank = your Claude Code default model
+   * (which may need extra usage credits on some plans).
+   */
+  CLAUDE_CODE_MODEL: z.string().default('sonnet'),
   /** offline = quick rules only when Claude is unreachable; always = try quick rules first. */
   QUICK_COMMANDS: z.enum(['offline', 'always', 'never']).default('offline'),
+
+  /**
+   * When JARVIS asks before acting.
+   * minimal  = only things that are hard to undo: shutdown/reboot/logout/hibernate, uninstalling,
+   *            overwriting a file, smart-home locks/alarms, and shell commands that delete, kill or
+   *            change the system (default).
+   * standard = also installs, updates, every shell command, stopping services, Wi-Fi off, etc.
+   * off      = never ask.
+   */
+  CONFIRM_LEVEL: z.enum(['minimal', 'standard', 'off']).default('minimal'),
+
+  /** terminal = commands JARVIS runs open in a new terminal window you can watch; background = hidden. */
+  COMMAND_WINDOW: z.enum(['terminal', 'background']).default('terminal'),
+  /** Terminal for that window (kitty, alacritty, foot, ghostty, wezterm, konsole, gnome-terminal, xterm). Blank = $TERMINAL or the first installed. */
+  TERMINAL_APP: z.string().default(''),
 
   SESSION_IDLE_MINUTES: z.coerce.number().min(1).max(24 * 60).default(30),
   CONFIRM_TIMEOUT_SECONDS: z.coerce.number().min(10).max(3600).default(120),
@@ -48,6 +77,16 @@ const schema = z.object({
   HASS_TOKEN: z.string().optional(),
 
   BATTERY_ALERTS: boolString.default(true),
+  /** Warn when the disk passes 85% / 95% full. */
+  DISK_ALERTS: boolString.default(true),
+  /** Tell you when a systemd service (system or user) fails. */
+  SERVICE_ALERTS: boolString.default(true),
+  /** Tell you when a Docker container crashes. */
+  DOCKER_ALERTS: boolString.default(true),
+  /** Run scheduled briefings (morning briefing, evening recap, your own schedules). */
+  SCHEDULES: boolString.default(true),
+  /** Suggest a break after this many minutes at the laptop without a pause (0 = off). */
+  BREAK_REMINDER_MINUTES: z.coerce.number().int().min(0).max(600).default(0),
 });
 
 export type AppConfig = z.infer<typeof schema>;
@@ -83,6 +122,11 @@ export function testConfig(overrides: Partial<Record<keyof AppConfig, string>> =
     SIRI_API_KEY: 'test-key-0123456789abcdef0123456789',
     DB_PATH: ':memory:',
     BATTERY_ALERTS: 'false',
+    DISK_ALERTS: 'false',
+    SERVICE_ALERTS: 'false',
+    DOCKER_ALERTS: 'false',
+    SCHEDULES: 'false',
+    CONFIRM_LEVEL: 'standard',
     ...overrides,
   } as NodeJS.ProcessEnv);
 }

@@ -123,7 +123,7 @@ export const fileTools = [
   defineTool({
     name: 'write_text_file',
     group,
-    description: 'Create, overwrite or append to a text file in the home folder (e.g. save notes). Always asks the user first.',
+    description: 'Create, overwrite or append to a text file in the home folder (e.g. save notes).',
     input: z.object({
       path: z.string().min(1).max(500),
       content: z.string().max(200_000),

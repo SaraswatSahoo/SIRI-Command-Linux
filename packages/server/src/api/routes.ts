@@ -48,8 +48,8 @@ export function publicRoutes(services: Services): Router {
       version: VERSION,
       assistant: services.config.ASSISTANT_NAME,
       llm: {
-        provider: 'anthropic',
-        model: services.config.CLAUDE_MODEL,
+        provider: services.agent.backend === 'claude-code' ? 'claude-code' : 'anthropic',
+        model: services.agent.backend === 'claude-code' ? services.config.CLAUDE_CODE_MODEL || 'claude-code-default' : services.config.CLAUDE_MODEL,
         configured: services.agent.llmConfigured,
         problem: services.agent.llmConfigured ? services.agent.llmProblem : 'No Claude credentials: run "ant auth login" or set ANTHROPIC_API_KEY.',
       },
@@ -213,7 +213,8 @@ export function apiRoutes(services: Services): Router {
     res.json({
       assistantName: config.ASSISTANT_NAME,
       userName: config.USER_NAME,
-      model: config.CLAUDE_MODEL,
+      backend: agent.backend,
+      model: agent.backend === 'claude-code' ? config.CLAUDE_CODE_MODEL || 'Claude Code default' : config.CLAUDE_MODEL,
       effort: config.CLAUDE_EFFORT,
       webSearch: config.CLAUDE_WEB_SEARCH,
       fallbacks: config.CLAUDE_FALLBACKS,

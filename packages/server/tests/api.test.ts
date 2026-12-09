@@ -90,7 +90,7 @@ describe('HTTP API', () => {
     const first = await (await call('/api/command', { method: 'POST', body: JSON.stringify({ command: 'whoami', sessionId: 'phone' }) })).json().then((x): any => x);
     expect(first.awaitingConfirmation).toBe(true);
     const pending = await (await call('/api/sessions/phone/pending')).json().then((x): any => x);
-    expect(pending.pending.actions).toEqual(['run this command: whoami']);
+    expect(pending.pending.actions).toEqual(['run a terminal command: whoami']);
     const second = await (await call('/api/command', { method: 'POST', body: JSON.stringify({ command: 'yes', sessionId: 'phone' }) })).json().then((x): any => x);
     expect(second).toMatchObject({ status: 'success', reply: 'You are you.' });
   });
