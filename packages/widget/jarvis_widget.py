@@ -42,7 +42,8 @@ WIDGET_SOCKET = RUNTIME / "widget.sock"
 CONTROL_SOCKET = RUNTIME / "voice.sock"
 SETTINGS_FILE = Path.home() / ".config" / "jarvis" / "widget.json"
 
-DEFAULTS = {"corner": "bottom-right", "size": 0.6, "margin": 12, "linger": 3.0}
+DEFAULTS = {"corner": "bottom-right", "size": 0.6, "margin": 12, "linger": 3.0, "peek": False}
+RECORDING_FLAG = RUNTIME / "recording"
 
 BANDS = 9
 WIDTH, HEIGHT = 270, 178  # layout size at size 1.0 (logical px)
@@ -64,6 +65,7 @@ FEET = rgb("#151b2e")
 CHEEK = rgb("#ff7aa8")
 
 GLOW = {
+    "sleep": rgb("#6f7a96"),
     "idle": rgb("#9fd8ff"),
     "listening": rgb("#3ee8ff"),
     "thinking": rgb("#b48cff"),
@@ -134,6 +136,48 @@ def load_settings() -> dict:
     except (OSError, ValueError):
         pass
     return s
+
+
+def save_settings(**changes: object) -> None:
+    current: dict = {}
+    try:
+        current = json.loads(SETTINGS_FILE.read_text())
+    except (OSError, ValueError):
+        pass
+    current.update(changes)
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(current, indent=1))
+
+
+def battery_percent() -> int | None:
+    for bat in sorted(Path("/sys/class/power_supply").glob("BAT*")):
+        try:
+            return int((bat / "capacity").read_text().strip())
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def cursor_and_monitor() -> tuple[tuple[int, int], tuple[int, int, int, int]] | None:
+    """Global cursor position and the (x, y, w, h) of the monitor it is on, in logical pixels."""
+    import subprocess
+
+    try:
+        pos = subprocess.run(["hyprctl", "cursorpos"], capture_output=True, text=True, timeout=1).stdout.strip()
+        x, y = (int(float(v)) for v in pos.split(","))
+        mons = json.loads(subprocess.run(["hyprctl", "-j", "monitors"], capture_output=True, text=True, timeout=1).stdout)
+    except Exception:
+        return None
+    for m in mons:
+        w, h = round(m["width"] / m["scale"]), round(m["height"] / m["scale"])
+        if m["x"] <= x < m["x"] + w and m["y"] <= y < m["y"] + h:
+            return (x, y), (m["x"], m["y"], w, h)
+    return None
+
+
+def is_night(now: float | None = None) -> bool:
+    hour = time.localtime(now).tm_hour
+    return hour >= 23 or hour < 6
 
 
 def send_control(command: str) -> None:
@@ -301,6 +345,15 @@ class Buddy:
         self.clicks: list[float] = []
         self.pending_click: int | None = None
         self.tick_id: int | None = None
+        self.frame = 0
+        self.heard = ""
+        self.said = ""
+        self.icon = ""  # reaction icon: bell | box | paper | sweat | bang | ""
+        self.peek = bool(settings.get("peek", False))
+        self.recording: str | None = None
+        self.recording_since = 0.0
+        self.drag: dict | None = None
+        self.dragging = False
 
         win = Gtk.ApplicationWindow(application=app, title="JARVIS buddy")
         win.set_default_size(self.W, self.H)
@@ -312,6 +365,10 @@ class Buddy:
         LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.NONE)
         corner = str(settings.get("corner", "bottom-right"))
         margin = int(settings.get("margin", 18))
+        self.corner = corner
+        # Saved position after dragging: distance from the anchored edges.
+        self.mx = int(settings.get("margin_x", margin))
+        self.my = int(settings.get("margin_y", margin))
         for edge, on in (
             (LayerShell.Edge.BOTTOM, "bottom" in corner),
             (LayerShell.Edge.TOP, "top" in corner),
@@ -319,7 +376,7 @@ class Buddy:
             (LayerShell.Edge.LEFT, "left" in corner),
         ):
             LayerShell.set_anchor(win, edge, on)
-            LayerShell.set_margin(win, edge, margin if on else 0)
+        self.apply_margins(win)
 
         css = Gtk.CssProvider()
         css.load_from_string("window, window.background { background: transparent; box-shadow: none; }")
@@ -336,6 +393,12 @@ class Buddy:
         click.set_button(0)
         click.connect("pressed", self.on_click)
         area.add_controller(click)
+        drag = Gtk.GestureDrag()
+        drag.set_button(1)
+        drag.connect("drag-begin", self.on_drag_begin)
+        drag.connect("drag-update", self.on_drag_update)
+        drag.connect("drag-end", self.on_drag_end)
+        area.add_controller(drag)
         motion = Gtk.EventControllerMotion()
         motion.connect("enter", self.on_enter)
         motion.connect("motion", lambda _c, x, _y: setattr(self, "hover_x", x / self.Z))
@@ -344,8 +407,80 @@ class Buddy:
         win.connect("realize", lambda *_: GLib.idle_add(self.set_input_region))
 
         self.open_socket()
+        GLib.timeout_add_seconds(1, self.poll)
+        if self.peek:
+            GLib.idle_add(self.show_peek)
         if demo:
             self.run_demo()
+
+    def apply_margins(self, win: Gtk.Window | None = None) -> None:
+        win = win or self.win
+        LayerShell.set_margin(win, LayerShell.Edge.RIGHT, self.mx if "right" in self.corner else 0)
+        LayerShell.set_margin(win, LayerShell.Edge.LEFT, self.mx if "left" in self.corner else 0)
+        LayerShell.set_margin(win, LayerShell.Edge.BOTTOM, self.my if "bottom" in self.corner else 0)
+        LayerShell.set_margin(win, LayerShell.Edge.TOP, self.my if "top" in self.corner else 0)
+
+    def show_peek(self) -> bool:
+        self.force_show()
+        return False
+
+    def poll(self) -> bool:
+        """Once a second, even while hidden: the REC indicator and peek mode."""
+        try:
+            title = RECORDING_FLAG.read_text().strip() or "Recording"
+            if self.recording is None:
+                self.recording_since = RECORDING_FLAG.stat().st_mtime
+            self.recording = title
+        except OSError:
+            self.recording = None
+        if self.recording or self.peek:
+            self.force_show()
+        return True
+
+    def force_show(self) -> None:
+        if not self.visible:
+            self.visible = True
+            self.shown_at = time.monotonic()
+            self.alpha = 0.0
+            self.win.set_visible(True)
+            GLib.idle_add(self.set_input_region)
+        if self.tick_id is None:
+            self.tick_id = self.area.add_tick_callback(self.on_tick)
+
+    # -- dragging --------------------------------------------------------------------
+
+    def on_drag_begin(self, _g: Gtk.GestureDrag, _x: float, _y: float) -> None:
+        where = cursor_and_monitor()
+        self.drag = {"cursor": where[0], "mon": where[1], "mx": self.mx, "my": self.my} if where else None
+        self.dragging = False
+
+    def on_drag_update(self, _g: Gtk.GestureDrag, dx: float, dy: float) -> None:
+        if not self.drag:
+            return
+        if not self.dragging and abs(dx) + abs(dy) < 6:
+            return
+        if not self.dragging:
+            self.dragging = True
+            self.cancel_pending_click()
+        where = cursor_and_monitor()
+        if not where:
+            return
+        (cx, cy), (_, _, mw, mh) = where[0], self.drag["mon"]
+        sx, sy = self.drag["cursor"]
+        ddx, ddy = cx - sx, cy - sy
+        self.mx = int(self.drag["mx"] - ddx if "right" in self.corner else self.drag["mx"] + ddx)
+        self.my = int(self.drag["my"] - ddy if "bottom" in self.corner else self.drag["my"] + ddy)
+        self.mx = max(0, min(mw - self.W, self.mx))
+        self.my = max(0, min(mh - self.H, self.my))
+        self.apply_margins()
+        self.last_active = time.monotonic()
+
+    def on_drag_end(self, _g: Gtk.GestureDrag, _dx: float, _dy: float) -> None:
+        if self.dragging:
+            save_settings(margin_x=self.mx, margin_y=self.my)
+            self.set_mood("done", "I like it here!", 1.4)
+            GLib.timeout_add(300, lambda: setattr(self, "dragging", False) or False)
+        self.drag = None
 
     # -- geometry ------------------------------------------------------------------
 
@@ -414,7 +549,14 @@ class Buddy:
             self.targets[src] = b + [0.0] * (BANDS - len(b))
             self.last_level_at[src] = now
             return
+        if t == "announce":
+            self.react(str(msg.get("kind") or "info"), str(msg.get("text") or ""))
+            return
         if t == "state":
+            if msg.get("heard"):
+                self.heard = str(msg["heard"])
+            if msg.get("said"):
+                self.said = str(msg["said"])
             state = str(msg.get("state") or "idle")
             prev = self.voice_state
             self.voice_state = state
@@ -457,6 +599,32 @@ class Buddy:
                     self.set_mood("done", "Done!", 1.8)
         self.wake()
 
+    def react(self, kind: str, text: str) -> None:
+        """A short pop-in for things that happen on their own (reminders, finished jobs, alerts, shares)."""
+        low = text.lower()
+        short = text if len(text) <= 34 else text[:32].rstrip() + "…"
+        if "battery" in low and ("low" in low or "percent" in low):
+            self.icon = "sweat"
+            self.set_mood("error", "Battery's getting low!", 4)
+        elif any(w in low for w in ("fail", "crash", "error", "didn't")):
+            self.icon = "bang"
+            self.set_mood("error", short, 4)
+        elif kind == "reminder":
+            self.icon = "bell"
+            self.set_mood("done", short, 4)
+        elif "phone" in low:
+            self.icon = "box"
+            self.set_mood("done", "Got it from your phone!", 3.5)
+        elif any(w in low for w in ("research", "notes", "report")):
+            self.icon = "paper"
+            self.set_mood("done", short, 4)
+        elif kind == "job":
+            self.icon = ""
+            self.set_mood("done", short, 3.5)
+        else:
+            self.icon = "bang"
+            self.set_mood("info", short, 3.5)
+
     def set_mood(self, mood: str, text: str, seconds: float) -> None:
         now = time.monotonic()
         self.mood, self.mood_text, self.mood_until = mood, text, now + seconds
@@ -479,6 +647,9 @@ class Buddy:
             or now < self.mood_until
             or now < self.wave_until
             or now < self.spin_at + 1.0
+            or self.hover_x is not None
+            or self.dragging
+            or self.recording is not None
         )
 
     def wake(self) -> None:
@@ -505,7 +676,12 @@ class Buddy:
         if self.active:
             self.last_active = now
         idle_for = now - self.last_active
-        if idle_for > self.linger:
+        self.frame += 1
+        if idle_for > self.linger and self.peek:
+            self.alpha = max(0.55, self.alpha - 1 / 18) if self.alpha > 0.55 else min(0.55, self.alpha + 1 / 18)
+            if self.frame % 6:  # asleep: a few frames a second is plenty
+                return True
+        elif idle_for > self.linger:
             self.alpha = max(0.0, self.alpha - 1 / 18)
             if self.alpha <= 0.0:
                 self.tick_id = None
@@ -569,6 +745,8 @@ class Buddy:
 
     def single_click(self) -> bool:
         self.pending_click = None
+        if self.dragging:
+            return False
         if self.voice_state == "speaking":
             send_control("stop")
             self.set_mood("cancelled", "Okay, I'll be quiet", 1.4)
@@ -587,12 +765,14 @@ class Buddy:
 
     def face_state(self) -> str:
         now = time.monotonic()
-        if now < self.mood_until and self.mood in ("done", "error", "muted", "giggle", "cancelled"):
-            return {"cancelled": "idle", "giggle": "done"}.get(self.mood, self.mood)
+        if now < self.mood_until and self.mood in ("done", "error", "muted", "giggle", "cancelled", "info"):
+            return {"cancelled": "idle", "giggle": "done", "info": "idle"}.get(self.mood, self.mood)
         if self.voice_state in ("listening", "thinking", "speaking", "muted"):
             return self.voice_state
         if self.cmd_active:
             return "thinking"
+        if not self.active and now - self.last_active > self.linger and self.peek:
+            return "sleep"
         return "idle"
 
     def slot_content(self) -> tuple[str, object]:
@@ -607,6 +787,16 @@ class Buddy:
             if self.tool_label and now < self.tool_until:
                 return "busy", self.tool_label + "…"
             return "busy", self.word + "…"
+        if self.recording:
+            el = int(time.time() - self.recording_since)
+            return "rec", f"REC {el // 60:02d}:{el % 60:02d} · {self.recording}"
+        if self.hover_x is not None:
+            cards = [time.strftime("%H:%M") + (f" · battery {battery_percent()}%" if battery_percent() is not None else "")]
+            if self.heard:
+                cards.append(f"You: {self.heard}")
+            if self.said:
+                cards.append(f"Me: {self.said}")
+            return "text", cards[int(now / 2.2) % len(cards)]
         return "none", None
 
     def draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, _w: int, _h: int) -> None:
@@ -665,6 +855,12 @@ class Buddy:
             eyes, mouth = "sad", "wobble"
         elif state == "muted":
             eyes, mouth = "closed", "zip"
+        if state == "sleep":
+            eyes, mouth, look = "closed", "flat", [0, 0]
+        elif state == "idle" and is_night() and now - self.shown_at < 1.4:
+            eyes, mouth = "closed", "o"  # a big night-time yawn
+        elif state == "idle" and is_night():
+            eyes = "blink"  # sleepy half-closed eyes
         if now < self.blink_until and eyes in ("normal", "wide"):
             eyes = "blink"
         if now < self.wave_until and state not in ("done",):
@@ -727,8 +923,16 @@ class Buddy:
                 if tw < 0.25:
                     continue
                 self.pixel_star(cr, cx + cw * fx, cy + ch * fy + y_off * 0.5, 3, (glow[0], glow[1], glow[2], tw))
-        if state == "muted":
+        if state in ("muted", "sleep"):
             self.small_text(cr, "z", cx + cw * 0.85, cy + 12 + math.sin(now * 2) * 3, glow, 13)
+            if state == "sleep":
+                self.small_text(cr, "z", cx + cw * 0.95, cy + 2 + math.sin(now * 2 + 1) * 3, glow, 10)
+        if self.icon and now < self.mood_until:
+            self.draw_icon(cr, self.icon, cx + cw * 0.02, cy + 4 + math.sin(now * 6) * 2, now)
+        if self.recording and int(now * 2) % 2 == 0:
+            cr.set_source_rgba(1.0, 0.25, 0.3, 0.95)
+            cr.arc(cx + cw * 0.92, cy + 8, 5, 0, 2 * math.pi)
+            cr.fill()
 
         # --- slot below: equalizer or status bubble
         kind, val = self.slot_content()
@@ -736,9 +940,33 @@ class Buddy:
             self.draw_eq(cr, str(val))
         elif kind in ("busy", "text"):
             self.draw_bubble(cr, str(val), busy=kind == "busy", color=glow)
+        elif kind == "rec":
+            self.draw_bubble(cr, str(val), busy=False, color=rgb("#ff4058"))
 
         cr.pop_group_to_source()
         cr.paint_with_alpha(self.alpha)
+
+    def draw_icon(self, cr: cairo.Context, icon: str, x: float, y: float, now: float) -> None:
+        """Tiny pixel props for reactions (3 px per pixel)."""
+        p = 3
+        art = {
+            "bell": (["..y..", ".yyy.", ".yyy.", "yyyyy", "..o.."], {"y": "#ffd23e", "o": "#b88a1a"}),
+            "box": (["bbbbb", "bkbkb", "bbbbb", "bbbbb"], {"b": "#c98b4a", "k": "#7a5128"}),
+            "paper": (["wwww.", "wkkww", "wwwww", "wkkkw", "wwwww"], {"w": "#f2f4ff", "k": "#8890b0"}),
+            "sweat": ([".c.", "ccc", "ccc", ".c."], {"c": "#6ec8ff"}),
+            "bang": (["r", "r", "r", ".", "r"], {"r": "#ff5d6c"}),
+        }.get(icon)
+        if not art:
+            return
+        rows, pal = art
+        if icon == "bell":
+            x += math.sin(now * 18) * 2  # ringing
+        for j, row in enumerate(rows):
+            for i, ch in enumerate(row):
+                if ch in pal:
+                    cr.set_source_rgba(*rgb(pal[ch]))
+                    cr.rectangle(int(x + i * p), int(y + j * p), p, p)
+                    cr.fill()
 
     def pixel_star(self, cr: cairo.Context, x: float, y: float, s: int, col) -> None:
         cr.set_source_rgba(*col)

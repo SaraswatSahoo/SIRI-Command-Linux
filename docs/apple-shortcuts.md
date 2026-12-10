@@ -48,6 +48,21 @@ Tip: for a conversation that continues, wrap steps 1–4 in **Repeat 3 times** a
 
 Because `sessionId` is `siri`, JARVIS keeps the context between requests for 30 minutes. So "open Spotify", then "now play something chill" works.
 
+## 4. More Shortcuts
+
+**Send to Laptop** (share sheet): in the Shortcut's settings, turn on **Show in Share Sheet** and accept URLs, text, images and files.
+1. **Get Contents of URL**: POST `http://<laptop>:7341/api/share`, header `Authorization` = `Bearer <your SIRI_API_KEY>`.
+   - For links and text: Request Body **JSON** with `url` (or `text`) = *Shortcut Input*.
+   - For photos and files: Request Body **File** = *Shortcut Input*, and add the header `X-Filename` = *Shortcut Input → Name*.
+   - Optional header `X-Note`, e.g. "summarise this", makes JARVIS act on what you shared.
+2. **Show Notification** with the `reply` from *Contents of URL*.
+
+Links open in the laptop's browser, text lands on the laptop's clipboard, and files are saved to `~/Downloads/From iPhone`.
+
+**Laptop status**: **Get Contents of URL** GET `http://<laptop>:7341/api/status` (same header), then **Get Dictionary Value** `reply`, then **Speak Text** or **Show Result**. For example: "Battery 82%. On screen: VS Code. Running: your research on X."
+
+**What's on my laptop?**: **Get Contents of URL** GET `http://<laptop>:7341/api/screenshot` (same header), then **Quick Look**. This returns an error while the laptop is locked.
+
 ## Response format
 
 ```json

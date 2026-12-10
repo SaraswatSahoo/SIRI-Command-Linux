@@ -17,6 +17,9 @@ import { CommandService } from './services/commands.js';
 import { BatteryMonitor, DiskMonitor, DockerMonitor, ServiceMonitor } from './services/monitors.js';
 import { ScheduleRunner, ScheduleStore } from './services/schedules.js';
 import { Presence } from './services/presence.js';
+import { ActivitySampler, ActivityStore } from './services/activity.js';
+import { findProjects, type Project } from './tools/coding.js';
+import { terminalCwd } from './tools/desktop.js';
 import { MetricsBroadcaster, readBattery } from './services/metrics.js';
 import { Agent, type CreateMessage } from './agent/agent.js';
 import type { Brain } from './agent/brain.js';
@@ -45,6 +48,7 @@ export interface Services {
   routines: RoutineStore;
   jobs: JobRunner;
   history: HistoryStore;
+  notifier: Notifier;
   /** The active brain (Anthropic API agent or Claude Code). */
   agent: Brain;
   /** Set when the Claude Code backend is active (serves the MCP endpoint). */
@@ -57,6 +61,8 @@ export interface Services {
   schedules: ScheduleStore;
   scheduleRunner: ScheduleRunner;
   presence: Presence;
+  activity: ActivityStore;
+  activitySampler: ActivitySampler;
   metrics: MetricsBroadcaster;
   shutdown: () => void;
 }
@@ -115,6 +121,7 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
   const presence = new Presence(exec, config.BREAK_REMINDER_MINUTES);
   const jobs = new JobRunner(exec, notifier);
   const history = new HistoryStore(db);
+  const activity = new ActivityStore(db);
   const registry = new ToolRegistry(overrides.tools ?? ALL_TOOLS, { config, exec });
   const hypr = new Hyprland(exec);
 
@@ -136,7 +143,7 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
     memory,
     routines,
     environment,
-    toolContext: (sessionId: string) => ({ exec, apps, config, memory, reminders, routines, jobs, events, sessionId, schedules, history, notifier }),
+    toolContext: (sessionId: string) => ({ exec, apps, config, memory, reminders, routines, jobs, events, sessionId, schedules, history, notifier, activity }),
   };
 
   let agent: Brain;
@@ -175,6 +182,24 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
     if (res.reply) await notifier.notify(res.reply, 'info');
   });
   notifier.presence = presence;
+
+  // Activity journal: which project a window belongs to, from the terminal's folder or the title.
+  let projects: Project[] = [];
+  let projectsAt = 0;
+  const projectOf = (title: string, cwd: string | null): string | null => {
+    if (Date.now() - projectsAt > 10 * 60_000) {
+      projectsAt = Date.now();
+      void findProjects({ exec }).then((p) => (projects = p)).catch(() => {});
+    }
+    if (cwd) {
+      const hit = projects.filter((p) => cwd === p.path || cwd.startsWith(`${p.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
+      if (hit) return hit.name;
+    }
+    const t = title.toLowerCase();
+    const named = projects.filter((p) => p.name.length >= 3 && t.includes(p.name.toLowerCase())).sort((a, b) => b.name.length - a.name.length)[0];
+    return named?.name ?? null;
+  };
+  const activitySampler = new ActivitySampler(exec, activity, () => presence.away, projectOf, (pid) => terminalCwd(pid));
   presence.onReturn(() => {
     notifier.welcomeBack();
   });
@@ -196,6 +221,7 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
     routines,
     jobs,
     history,
+    notifier,
     agent,
     claudeCode,
     commands,
@@ -206,6 +232,8 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
     schedules,
     scheduleRunner,
     presence,
+    activity,
+    activitySampler,
     metrics,
     shutdown: () => {
       agent.shutdown?.();
@@ -216,6 +244,7 @@ export function buildServices(config: AppConfig, overrides: ServiceOverrides = {
       docker.stop();
       scheduleRunner.stop();
       presence.stop();
+      activitySampler.stop();
       metrics.setWatching(false);
       try {
         db.close();

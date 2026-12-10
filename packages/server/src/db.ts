@@ -91,6 +91,18 @@ const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL
   );
   `,
+  // 3: activity journal (what was on screen, merged into spans)
+  `
+  CREATE TABLE activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    start TEXT NOT NULL,
+    "end" TEXT NOT NULL,
+    app TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    project TEXT
+  );
+  CREATE INDEX activity_end ON activity("end");
+  `,
 ];
 
 export function openDatabase(path: string): DB {

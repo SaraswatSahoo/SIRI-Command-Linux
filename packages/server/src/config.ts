@@ -87,6 +87,14 @@ const schema = z.object({
   SCHEDULES: boolString.default(true),
   /** Suggest a break after this many minutes at the laptop without a pause (0 = off). */
   BREAK_REMINDER_MINUTES: z.coerce.number().int().min(0).max(600).default(0),
+  /** Keep a private local log of which app/site/project is focused (for "what did I work on?"). Kept 30 days. */
+  ACTIVITY_JOURNAL: boolString.default(true),
+  /** Where files shared from the phone are saved (default ~/Downloads/From iPhone). */
+  SHARE_DIR: z.string().default(''),
+  /** Where background research reports go (default ~/Documents/JARVIS/Research). */
+  RESEARCH_DIR: z.string().default(''),
+  /** Where lecture/meeting recordings and notes go (default ~/Documents/JARVIS/Recordings). */
+  NOTES_DIR: z.string().default(''),
 });
 
 export type AppConfig = z.infer<typeof schema>;
@@ -126,6 +134,7 @@ export function testConfig(overrides: Partial<Record<keyof AppConfig, string>> =
     SERVICE_ALERTS: 'false',
     DOCKER_ALERTS: 'false',
     SCHEDULES: 'false',
+    ACTIVITY_JOURNAL: 'false',
     CONFIRM_LEVEL: 'standard',
     ...overrides,
   } as NodeJS.ProcessEnv);

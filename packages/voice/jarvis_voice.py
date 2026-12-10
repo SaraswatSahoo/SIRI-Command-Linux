@@ -455,6 +455,9 @@ class Speaker:
                     samples = np.interp(np.linspace(0, len(samples), int(len(samples) * rate / sr)), np.arange(len(samples)), samples)
                 if self._interrupted.is_set():
                     break
+                hour = time.localtime().tm_hour
+                if hour >= 23 or hour < 6:
+                    samples = samples * 0.7  # softer at night
                 WIDGET.speech(np.asarray(samples, dtype=np.float32), rate)
                 self._proc.stdin.write(samples.astype(np.float32).tobytes())
                 self._proc.stdin.flush()
@@ -578,6 +581,7 @@ class Server:
         def _announce(data):  # noqa: ANN001
             text = (data or {}).get("text")
             if text:
+                WIDGET.send({"t": "announce", "kind": (data or {}).get("kind"), "text": str(text)[:200]})
                 on_text(text)
 
         # Live command progress for the desktop buddy (covers Siri and the dashboard too).
@@ -1090,6 +1094,8 @@ def main() -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     for noisy in ("httpx", "httpcore", "socketio", "engineio", "faster_whisper", "phonemizer"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    # Kokoro's phonemizer warns "words count mismatch" on most sentences; it's harmless.
+    logging.getLogger("phonemizer").setLevel(logging.ERROR)
     remote = "listen" if args.listen else "toggle-mute" if args.toggle_mute else "stop" if args.stop else args.control
     if remote:
         try:

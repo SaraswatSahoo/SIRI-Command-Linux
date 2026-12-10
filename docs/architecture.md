@@ -85,3 +85,12 @@ A GTK4 layer-shell overlay, run with the system Python. It binds a Unix datagram
 
 The robot is drawn on a 24×18 canvas and scaled up with nearest-neighbour filtering. The input region covers only the robot and its bubble, and keyboard mode is NONE, so it never takes focus.
 
+## Background helpers
+- **One-off Claude Code jobs** (`agent/claude-task.ts`): research and lecture summaries run as separate `claude -p --restricted` processes on the subscription.
+  - Research may use only WebSearch and WebFetch; summaries get no tools.
+  - JARVIS writes the files itself, and `jobs.track` announces when they finish.
+- **Activity journal** (`services/activity.ts`, migration 3):
+  - Samples the focused window every 30 s while you're present, merges samples into spans, and tags projects by terminal folder or title.
+  - Private windows are never logged. Entries are pruned after 30 days.
+- **Phone endpoints** (`api/phone.ts`): `/api/share` (a raw body of up to 200 MB, with safe file names), `/api/status` and `/api/screenshot`. All need the API key.
+

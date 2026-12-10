@@ -103,6 +103,23 @@ sudo bash scripts/setup-sudoers.sh --remove   # only if you enabled it
 ## Optional extras
 
 - **Status icon in Waybar.** Add the block from `scripts/waybar-jarvis.jsonc` to your Waybar layout, along with `"custom/jarvis"` in a modules list. It shows idle, listening, thinking, speaking or muted. Left-click to talk, middle-click to mute, right-click to open the dashboard.
+- **Things you can ask** (no setup needed):
+  - **Work and screen:**
+    - "What's this error?" reads the focused window and explains it, then fixes it.
+    - "What did I work on yesterday?" and "How long was I on YouTube today?" use a private local journal kept for 30 days; turn it off with `ACTIVITY_JOURNAL=false`.
+    - "Set up caliiber" opens the editor, a terminal and docker compose on an empty workspace. You can save your own setup.
+  - **Research and notes:**
+    - "Research X and leave me a report" runs in the background; reports go to `~/Documents/JARVIS/Research`.
+    - "Take notes" or "record this lecture" records; "stop recording" transcribes on the laptop and writes notes in `~/Documents/JARVIS/Recordings`.
+  - **Study:** "Summarise unit 3 PDF", "Quiz me on it", "Make flashcards".
+  - **Clipboard and files:**
+    - "What did I copy earlier?" and "Paste the link from before".
+    - "Tidy my Downloads" sorts files into folders, can be undone, and only moves things to the Trash after you agree.
+- **Buddy extras.**
+  - Drag the buddy anywhere; it remembers the spot.
+  - Hover over it for the time, battery and the last exchange.
+  - It pops up for reminders, finished jobs, low battery and phone shares, shows a red REC dot while recording, and gets sleepy at night.
+  - `"peek": true` in `widget.json` keeps a dozing buddy on screen all the time.
 - **Desktop buddy.** A little pixel robot pops up in the bottom-right corner while JARVIS is active. It shows a cyan equalizer that follows your voice while JARVIS listens, a bubble with what it's doing ("Pondering…", "Typing…") while it works, and an amber equalizer while JARVIS speaks. Then it hops and fades away. Click it to talk (or to stop JARVIS talking), right-click to mute, double-click to dismiss. It also shows up for Siri and dashboard commands. Install it with:
   ```bash
   cp scripts/jarvis-widget.service ~/.config/systemd/user/

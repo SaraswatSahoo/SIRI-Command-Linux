@@ -23,6 +23,13 @@ import { shellTools, packageTools, devTools } from './shell.js';
 import { networkTools } from './network.js';
 import { memoryTools, reminderTools, routineTools } from './assistant.js';
 import { homeAssistantTools } from './homeassistant.js';
+import { clipboardTools } from './clipboard.js';
+import { tidyTools } from './tidy.js';
+import { studyTools } from './study.js';
+import { activityTools } from './activity.js';
+import { workspaceTools } from './workspaces.js';
+import { researchTools } from './research.js';
+import { notesTools } from './notes.js';
 
 const log = createLogger('tools');
 
@@ -30,6 +37,13 @@ export const ALL_TOOLS: ToolDef[] = [
   ...windowTools,
   ...inputTools,
   ...careTools,
+  ...tidyTools,
+  ...clipboardTools,
+  ...studyTools,
+  ...activityTools,
+  ...workspaceTools,
+  ...researchTools,
+  ...notesTools,
   ...codingTools,
   ...browserTools,
   ...mouseTools,
@@ -90,6 +104,8 @@ export function hardToUndo(name: string, input: Record<string, unknown>): boolea
     case 'power_action':
       return ['shutdown', 'reboot', 'logout', 'hibernate'].includes(String(input.action));
     case 'remove_package':
+    case 'trash_files':
+    case 'close_workspace':
       return true;
     case 'write_text_file':
       return input.mode === 'overwrite';

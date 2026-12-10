@@ -9,6 +9,7 @@ import { requireApiKey } from './api/auth.js';
 import { apiRoutes, errorHandler, publicRoutes } from './api/routes.js';
 import { REPO_ROOT } from './config.js';
 import { mcpRouter } from './api/mcp.js';
+import { phoneRouter } from './api/phone.js';
 
 export function allowedOrigins(config: Services['config']): string[] {
   return config.CORS_ORIGINS.split(',')
@@ -67,6 +68,8 @@ export function createApp(services: Services, dashboardDir = resolve(REPO_ROOT, 
   if (services.claudeCode) app.use('/mcp', express.json({ limit: '1mb' }));
   if (services.claudeCode) app.use(mcpRouter(services.registry, services.claudeCode, services.config.SIRI_API_KEY));
 
+  // Phone extras first: /api/share reads its own (large, raw) body.
+  app.use('/api', phoneRouter(services));
   app.use('/api', express.json({ limit: '256kb' }));
   app.use('/api', express.text({ type: 'text/plain', limit: '64kb' }));
 

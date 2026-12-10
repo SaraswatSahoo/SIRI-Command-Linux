@@ -33,6 +33,7 @@ async function main(): Promise<void> {
   if (config.SERVICE_ALERTS) services.servicesMonitor.start();
   if (config.DOCKER_ALERTS && services.exec.has('docker')) services.docker.start();
   services.presence.start();
+  if (config.ACTIVITY_JOURNAL) services.activitySampler.start();
   if (config.SCHEDULES) services.scheduleRunner.start();
 
   http.on('error', (err: NodeJS.ErrnoException) => {
